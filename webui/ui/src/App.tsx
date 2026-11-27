@@ -2,7 +2,7 @@ import SettingsButton from "./AppSettings";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ApiError, api, fileUrl, ProjectRow, stepsLine, usd, useHash } from "./api";
-import { useAnimateBatch, useAnimateTarget, useCosts, useCredits, useHealth, useJobs, useLiveUpdates, useProject, useRunpodBalance, useUnseen } from "./hooks";
+import { useAnimateBatch, useCosts, useCredits, useHealth, useJobs, useLiveUpdates, useProject, useRunpodBalance, useUnseen } from "./hooks";
 import Projects from "./Projects";
 import Board from "./Board";
 import OneOff from "./OneOff";
@@ -118,7 +118,7 @@ function lastRunLine(r: NonNullable<PodStatus["last_run"]>): string {
   return `last run $${r.cost.toFixed(2)} · ${Math.round(r.minutes)} min on ${r.gpu.replace(/^NVIDIA (GeForce )?/, "")}, ended ${ended} (≈, to the minute)`;
 }
 
-/** RunPod (⚙ animate target = runpod): balance chip with the current pod's cost so far (else what the last run cost), glowing while a pod exists; menu = balance, the pod, stop it. */
+/** RunPod (shown when RUNPOD_API_KEY is set, next to the Comfy credits): balance chip with the current pod's cost so far (else what the last run cost), glowing while a pod exists; menu = balance, the pod, stop it. */
 function RunpodMenu() {
   const { msg, act } = useFlash();
   const bal = useRunpodBalance(true);
@@ -321,7 +321,7 @@ function RemixPanel({ current, onClose, onCreated }: { readonly current: string;
   );
 }
 
-/** RunPod "Start batch": while armed, Animate clicks from any project queue on the server and fire together at the
+/** RunPod "Start batch": while armed, RunPod Animate clicks from any project queue on the server and fire together at the
  * ⚙ batch size (one pod start for the whole batch), or immediately via "Send now". */
 function BatchButton() {
   const qc = useQueryClient();
@@ -335,7 +335,7 @@ function BatchButton() {
     () => { void qc.invalidateQueries({ queryKey: ["animate-batch"] }); void qc.invalidateQueries({ queryKey: ["jobs"] }); },
     (e: Error) => alert(e.message));
   if (!armed)
-    return <button className="qbtn" title="Arm batching: Animate clicks from any project queue up and fire together on RunPod at the ⚙ batch size, sharing one pod start and model load"
+    return <button className="qbtn" title="Arm batching: RunPod Animate clicks from any project queue up and fire together on RunPod at the ⚙ batch size, sharing one pod start and model load"
       onClick={() => setBatchArmed(true)}><Icon n="layers" size={15} /><span className="btext">Batch</span></button>;
   return (
     <span className="batchctl">
@@ -368,7 +368,6 @@ export default function App() {
   const qc = useQueryClient();
   const [showJobs, setShowJobs] = useState(false);
   const health = useHealth().data;
-  const target = useAnimateTarget();
   const jobs = useJobs().data ?? [];
   const active = jobs.filter((j) => j.status === "running" || j.status === "queued").length;
   // auto-hide: any press outside the panel (and outside its toggle button) closes it
@@ -417,8 +416,8 @@ export default function App() {
         <span className="spacer" />
         <span className="hact">
           <LocalMenu up={!!health?.local} server={health?.local_server} />
-          {target === "runpod" ? <RunpodMenu /> : <CloudMenu noKey={!!health && !health.cloud_key} />}
-          {target === "runpod" && <BatchButton />}
+          <CloudMenu noKey={!!health && !health.cloud_key} />
+          {health?.runpod && <><RunpodMenu /><BatchButton /></>}
         </span>
         <i className="vsep" />
         <span className="hact">

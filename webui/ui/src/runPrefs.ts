@@ -69,7 +69,7 @@ export function useClipVolume(): number {
   return useSyncExternalStore((f) => { volSubs.add(f); return () => volSubs.delete(f); }, clipVolume);
 }
 
-const BATCH_KEY = "batchArmed";  // the header's "Start batch" toggle (RunPod target): Animate clicks queue into a batch
+const BATCH_KEY = "batchArmed";  // the header's "Start batch" toggle: RunPod Animate clicks queue into a batch
 const batchSubs = new Set<() => void>();
 const readBatch = () => { try { return localStorage.getItem(BATCH_KEY) === "1"; } catch { return false; } };
 
@@ -78,7 +78,14 @@ export function setBatchArmed(on: boolean) {
   batchSubs.forEach((f) => f());
 }
 
-/** RunPod "Start batch" armed: Animate clicks queue into one batched job instead of starting a job per click. */
+/** RunPod "Start batch" armed: RunPod Animate clicks queue into one batched job instead of starting a job per click. */
 export function useBatchArmed(): boolean {
   return useSyncExternalStore((f) => { batchSubs.add(f); return () => batchSubs.delete(f); }, readBatch);
+}
+
+const ANIMATE_KEY = "lastAnimate";  // the Animate action (one per target) last clicked: the board's `r` re-roll uses it
+/** The last Animate action picked (`animate_rife` = Comfy Cloud, `animate_rife_runpod`), this browser; default Comfy Cloud. */
+export const lastAnimate = () => { try { return localStorage.getItem(ANIMATE_KEY) || "animate_rife"; } catch { return "animate_rife"; } };
+export function setLastAnimate(action: string) {
+  try { localStorage.setItem(ANIMATE_KEY, action); } catch { /* ignore */ }
 }

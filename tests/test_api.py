@@ -276,8 +276,8 @@ def test_app_settings_pushover_keys(monkeypatch):
     monkeypatch.setattr(config, "PUSHOVER_TOKEN", "")
     assert c.get("/api/notify").json()["configured"] is False
     r = c.put("/api/app-settings", json={"pushover_user": "u123", "pushover_token": "secret"}).json()
-    assert {k: r[k] for k in ("pushover_user", "pushover_token_set", "pushover_from", "animate_target", "animate_batch_size")} == {
-        "pushover_user": "u123", "pushover_token_set": True, "pushover_from": "settings", "animate_target": "cloud", "animate_batch_size": 4}
+    assert {k: r[k] for k in ("pushover_user", "pushover_token_set", "pushover_from", "animate_batch_size")} == {
+        "pushover_user": "u123", "pushover_token_set": True, "pushover_from": "settings", "animate_batch_size": 4}
     assert "pushover_token" not in r and {"runpod_h3_unet", "runpod_h3_choices"} <= set(r)  # the token is never sent back
     assert config.pushover() == ("u123", "secret") and c.get("/api/notify").json()["configured"] is True
     c.put("/api/app-settings", json={"pushover_user": "u456"})  # an absent key keeps its saved value
@@ -301,18 +301,18 @@ def test_animate_batch_accumulates_dedups_and_fires_at_size(monkeypatch):
     _batch_project()
     monkeypatch.setattr(config, "animate_batch_size", lambda: 2)
     m = Manager()
-    r1 = m.add_to_batch("20261010_batch", "animate_rife", {"stages": [1]})
+    r1 = m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [1]})
     assert r1["job"] is None and r1["pending"] == 1 and not _jobs()
-    again = m.add_to_batch("20261010_batch", "animate_rife", {"stages": [1]})  # a repeat click doesn't double-queue
+    again = m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [1]})  # a repeat click doesn't double-queue
     assert again["pending"] == 1 and not _jobs()
-    r2 = m.add_to_batch("20261010_batch", "animate_rife", {"stages": [2]})
+    r2 = m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [2]})
     assert r2["job"] is not None and len(_jobs()) == 1
     job = _jobs()[0]
     assert job.req["stages"] == [1, 2] and m.batch_state() == []
     with pytest.raises(ApiError):  # only animate actions batch
         m.add_to_batch("20261010_batch", "preview", {"stages": [1]})
     with pytest.raises(ApiError):
-        m.add_to_batch("20261010_batch", "animate_rife", {"stages": []})
+        m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": []})
 
 
 def test_animate_batch_keys_flush_and_clear(monkeypatch):
@@ -320,15 +320,15 @@ def test_animate_batch_keys_flush_and_clear(monkeypatch):
     _batch_project()
     monkeypatch.setattr(config, "animate_batch_size", lambda: 5)
     m = Manager()
-    m.add_to_batch("20261010_batch", "animate_rife", {"stages": [1], "folder": "hires"})
-    m.add_to_batch("20261010_batch", "animate_rife", {"stages": [2], "folder": ""})
-    m.add_to_batch("20261010_batch", "animate_rife", {"stages": [3], "folder": "hires"})
+    m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [1], "folder": "hires"})
+    m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [2], "folder": ""})
+    m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [3], "folder": "hires"})
     state = {(b["action"], b["folder"]): b["stages"] for b in m.batch_state()}
-    assert state == {("animate_rife", "hires"): [1, 3], ("animate_rife", ""): [2]}
+    assert state == {("animate_rife_runpod", "hires"): [1, 3], ("animate_rife_runpod", ""): [2]}
     r = m.flush_batch()  # "Send now": everything fires even below the size
     assert len(r["sent"]) == 2 and r["pending"] == [] and len(_jobs()) == 2
-    assert {(j.action, j.req.get("folder") or "") for j in _jobs()} == {("animate_rife", "hires"), ("animate_rife", "")}
-    m.add_to_batch("20261010_batch", "animate_rife", {"stages": [1]})
+    assert {(j.action, j.req.get("folder") or "") for j in _jobs()} == {("animate_rife_runpod", "hires"), ("animate_rife_runpod", "")}
+    m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [1]})
     m.clear_batch()
     assert m.batch_state() == []
 
@@ -341,15 +341,15 @@ def test_animate_batch_spans_projects(monkeypatch):
     _batch_project("20261010_batch_b")
     monkeypatch.setattr(config, "animate_batch_size", lambda: 3)
     m = Manager()
-    assert m.add_to_batch("20261010_batch_a", "animate_rife", {"stages": [1, 2]})["pending"] == 2
+    assert m.add_to_batch("20261010_batch_a", "animate_rife_runpod", {"stages": [1, 2]})["pending"] == 2
     assert {b["project"] for b in m.batch_state()} == {"20261010_batch_a"}
-    r = m.add_to_batch("20261010_batch_b", "animate_rife", {"stages": [1]})  # the total reaches the size: both projects fire
+    r = m.add_to_batch("20261010_batch_b", "animate_rife_runpod", {"stages": [1]})  # the total reaches the size: both projects fire
     assert r["job"]["project"] == "20261010_batch_b" and r["pending"] == 0 and m.batch_state() == []
     assert {j.project: j.req["stages"] for j in _jobs()} == {"20261010_batch_a": [1, 2], "20261010_batch_b": [1]}
     with pytest.raises(ApiError):  # a click that can't run is refused when it is made, not held
-        m.add_to_batch("gone_project", "animate_rife", {"stages": [1]})
+        m.add_to_batch("gone_project", "animate_rife_runpod", {"stages": [1]})
     assert m.batch_state() == []
-    m.add_to_batch("20261010_batch_a", "animate_rife", {"stages": [3]})
+    m.add_to_batch("20261010_batch_a", "animate_rife_runpod", {"stages": [3]})
     m.flush_batch()
     assert any(j.req["stages"] == [3] for j in _jobs())
 
@@ -359,28 +359,27 @@ def test_held_batch_survives_a_new_manager(monkeypatch):
     from jobs import Manager
     _batch_project()
     monkeypatch.setattr(config, "animate_batch_size", lambda: 3)
-    Manager().add_to_batch("20261010_batch", "animate_rife", {"stages": [1, 2]})
+    Manager().add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [1, 2]})
     m = Manager()
     assert m.batch_state()[0]["stages"] == [1, 2] and not _jobs() and not m.busy()
-    assert m.add_to_batch("20261010_batch", "animate_rife", {"stages": [3]})["job"]["req"]["stages"] == [1, 2, 3]
+    assert m.add_to_batch("20261010_batch", "animate_rife_runpod", {"stages": [3]})["job"]["req"]["stages"] == [1, 2, 3]
 
 
 def test_animate_batch_endpoints(monkeypatch):
     _batch_project("20261010_batchhttp")
-    monkeypatch.setattr(config, "animate_target", lambda: "runpod")
     monkeypatch.setattr(config, "animate_batch_size", lambda: 2)
     c = client()
-    r = c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "animate_rife", "stages": [1]}).json()
+    r = c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "animate_rife_runpod", "stages": [1]}).json()
     assert r["job"] is None and r["pending"] == 1
     st = c.get("/api/animate-batch").json()
     assert st["size"] == 2 and st["pending"][0]["stages"] == [1]
-    r = c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "animate_rife", "stages": [2]}).json()
+    r = c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "animate_rife_runpod", "stages": [2]}).json()
     job = r["job"]
     assert job and job["lane"] == "runpod" and job["req"]["stages"] == [1, 2] and "--target runpod" in job["argv"]
     assert c.get("/api/animate-batch").json()["pending"] == []
-    c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "animate_rife", "stages": [3]})  # below the size
+    c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "animate_rife_runpod", "stages": [3]})  # below the size
     assert c.post("/api/animate-batch/flush").json()["sent"]
-    c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "animate_rife", "stages": [1]})
+    c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "animate_rife_runpod", "stages": [1]})
     assert c.delete("/api/animate-batch").json() == {"cleared": True}
     assert c.get("/api/animate-batch").json()["pending"] == []
     assert c.post("/api/projects/20261010_batchhttp/animate-batch", json={"action": "preview", "stages": [1]}).status_code == 400

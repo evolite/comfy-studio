@@ -1,8 +1,8 @@
 import { CSSProperties, Fragment, MouseEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { anyClipDone, api, clipKey, doneIn, fileUrl, Job, Project, Stage, Take, takeUrl, useHash } from "./api";
-import { Active, activeByStage, fmtSecs, pendingTakes, useAnimateBatchAdd, useAnimateTarget, useEstimate, useHealth, useJobs, useLoras, useProject, useRun } from "./hooks";
-import { previewTakes, setPreviewTakes, useBatchArmed, useBoardCols, useHiddenActions, usePreviewTakes } from "./runPrefs";
+import { Active, activeByStage, fmtSecs, pendingTakes, useAnimateBatchAdd, useEstimate, useHealth, useJobs, useLoras, useProject, useRun } from "./hooks";
+import { lastAnimate, previewTakes, setLastAnimate, setPreviewTakes, useBatchArmed, useBoardCols, useHiddenActions, usePreviewTakes } from "./runPrefs";
 import StageDrawer from "./StageDrawer";
 import Versions from "./Versions";
 import CutEditor from "./CutEditor";
@@ -27,7 +27,8 @@ export const ACTIONS: Record<string, ActionInfo> = {
   finish_local: { label: "Finish (SeedVR)", where: "local", out: "finish/", tip: "Optional SeedVR2 upscale of the upscale result on your local ComfyUI (from the folder you're reviewing, else the ✓'d one, else hires/, else IL/) → finish/stage_N.png" },
   finish: { label: "Finish (SeedVR)", where: "cloud", out: "finish/", tip: "Optional SeedVR2 upscale of the upscale result in the cloud (from the folder you're reviewing, else the ✓'d one, else hires/, else IL/) → finish/stage_N.png" },
   animate: { label: "Animate", where: "cloud", out: "videos/", tip: "Image-to-video from the stills in the chosen folder → <folder>/videos/stage_N.mp4" },
-  animate_rife: { label: "Animate", where: "cloud", out: "interp/videos/", tip: "Image-to-video plus frame smoothing (RIFE ×2) in the same cloud job: the 24 fps clip → <folder>/videos/, the 48 fps clip straight into interp/videos/ (④ Animate)" },
+  animate_rife: { label: "Animate", where: "cloud", out: "interp/videos/", tip: "Image-to-video plus frame smoothing (RIFE ×2) in the same Comfy Cloud job: the 24 fps clip → <folder>/videos/, the 48 fps clip straight into interp/videos/ (④ Animate)" },
+  animate_rife_runpod: { label: "Animate (RunPod)", where: "cloud", out: "interp/videos/", tip: "The same Animate (MiniMax H3 only) on your RunPod pod: started on demand (minutes the first time), billed per hour while up; with the header's Batch armed the click queues into the batch" },
   interpolate: { label: "Interpolate", where: "local", out: "videos/", tip: "RIFE frame interpolation of the folder's clips on your local ComfyUI: 24 → 48 fps, same length; the source clip stays, a redone result's old one stays under ⋯ › Previous versions" },
   generate: { label: "Full cloud run", where: "cloud", out: "root", tip: "Everything in the cloud (Krea2 + IL + upscale) → stage_N.png in the project root" },
   dry_run: { label: "Dry run", where: "local", out: "—", tip: "Build and validate the graphs only; submits nothing" },
@@ -51,14 +52,19 @@ const PHASES: { id: Phase; n: string; label: string; tip: string }[] = [
   { id: "preview", n: "①", label: "Preview", tip: "Check poses in the Krea2 previews and ✓ the ones that are good" },
   { id: "upscale", n: "②", label: "Upscale", tip: "Compare the IL / latent-upscale results against the preview and ✓ the chosen one" },
   { id: "finish", n: "③", label: "Finish", tip: "Optional: SeedVR on the ✓'d upscale; compare it against the upscale and ✓ it (skip straight to Animate if you don't need it)" },
-  { id: "interp", n: "④", label: "Animate", tip: "Review the 48 fps clips (interp/videos/) beside the 24 fps clip they came from: ✓ approves, r re-animates from the stills (← → move, d ✓, r re-roll, space play)" },
+  { id: "interp", n: "④", label: "Animate", tip: "Review the 48 fps clips (interp/videos/) beside the 24 fps clip they came from: ✓ approves, r re-animates from the stills on the target of your last Animate (← → move, d ✓, r re-roll, space play)" },
   { id: "cut", n: "⑤", label: "Cut", tip: "Optional: trim each finished clip's start and end — drag the in/out handles (i / o at the playhead, ← → one frame, space play) and Save cut → cut/videos/ (the source clip stays); ✓ the cut" },
   { id: "all", n: "", label: "All files", tip: "Every folder's stills and clips at once" },
 ];
 const CIVITAI_FOLDERS = new Set(["preview", "IL", "hires", "finish"]);  // the stills whose generation can be written out for Civitai
 const UP_TARGETS = ["IL", "hires"];  // the upscale results (a finish starts from one of them)
 const CUT = "cut";  // trimmed clips (video/cut_clip.py), made in the Cut phase
-const INTERP = "interp";  // where the 48 fps clips land (Animate = animate_rife, or project.py interpolate): a clip-only folder, reviewed in the Animate phase
+const INTERP = "interp";  // where the 48 fps clips land (Animate = animate_rife*, or project.py interpolate): a clip-only folder, reviewed in the Animate phase
+/** Animate (i2v + RIFE, 48 fps): one action per target, like the local/cloud pair of the image steps (server: jobs.ANIMATE). */
+const ANIMATE_RUNS = [{ action: "animate_rife", where: "Comfy Cloud" }, { action: "animate_rife_runpod", where: "RunPod" }] as const;
+const BATCHED = "animate_rife_runpod";  // the header's armed Batch queues these clicks (one pod start per batch)
+const isRife = (a?: string) => ANIMATE_RUNS.some((r) => r.action === a);
+const isAnimateAction = (a: string) => a === "animate" || isRife(a);
 /** The old ④ Animate phase (24 fps clips) is gone: saved views and job links that name it open ④ Animate (the interp phase). */
 const normPhase = (v: string | null): Phase | null => (v === "animate" ? "interp" : (v as Phase | null));
 const PREVIEW_GATED = new Set(["il_cloud", "local", "face", "face_local", "hires", "hires_local", "finish", "finish_local"]);  // steps that build on an approved preview
@@ -80,7 +86,7 @@ function staleKeys(action: string, folder: string): (k: string) => boolean {
   if (["local", "il_cloud", "face", "face_local"].includes(action)) return still("IL", "finish");  // a finish may be made from IL/
   if (action === "hires" || action === "hires_local") return still("hires", "finish");
   if (action === "finish" || action === "finish_local") return still("finish");
-  if (action === "animate" || action === "animate_rife") return (k) => k === clipKey(folder) || k === clipKey(INTERP);  // the interpolation was made from the old clip
+  if (isAnimateAction(action)) return (k) => k === clipKey(folder) || k === clipKey(INTERP);  // the interpolation was made from the old clip
   if (action === "interpolate") return (k) => k === clipKey(INTERP);
   if (action === "generate") return still("");
   return () => false;
@@ -90,7 +96,7 @@ function staleKeys(action: string, folder: string): (k: string) => boolean {
 function priorKey(action: string, folder: string): string | null {
   if (["local", "il_cloud", "hires", "hires_local"].includes(action)) return "preview";
   if (action === "finish" || action === "finish_local") return UP_TARGETS.includes(folder) ? folder : null;
-  if (action === "animate" || action === "animate_rife") return folder;
+  if (isAnimateAction(action)) return folder;
   if (action === "interpolate") return clipKey(folder);  // interpolating a clip means it is the approved one
   return null;
 }
@@ -103,7 +109,7 @@ export const FOLDER_ACTIONS: Record<string, string[]> = {
   finish: ["finish_local", "finish"],
 };
 export const allowFor = (folder: string): Set<string> | undefined =>
-  FOLDER_ACTIONS[folder] ? new Set([...FOLDER_ACTIONS[folder], "preview_local", "preview", "animate", "animate_rife"]) : undefined;
+  FOLDER_ACTIONS[folder] ? new Set([...FOLDER_ACTIONS[folder], "preview_local", "preview", "animate", ...ANIMATE_RUNS.map((r) => r.action)]) : undefined;
 
 /** Where a stage's finish comes from when no folder is named: the ✓'d upscale, else hires/, else IL/ (as steps.finish_source). */
 export function finishSource(p: Project, id: number): string | undefined {
@@ -128,8 +134,7 @@ function jobPhase(a: string, folder: string): [string, string] {
   if (a === "hires" || a === "hires_local") return ["upscale", "hires"];
   if (["local", "il_cloud", "face", "face_local", "local_new"].includes(a)) return ["upscale", "IL"];
   if (a.startsWith("finish")) return ["finish", ""];
-  if (a === "animate") return ["interp", folder];
-  if (a === "interpolate" || a === "animate_rife") return ["interp", folder];
+  if (a === "interpolate" || isAnimateAction(a)) return ["interp", folder];
   return ["all", ""];
 }
 
@@ -180,7 +185,7 @@ type RunMenuProps = {
   readonly onGo: (a: string, folder?: string) => void;
   readonly sources: AnimSource[];
   readonly allow?: Set<string>;  // only these actions are offered (the current phase's applicable runs); undefined = all
-  readonly onKeyframes?: (folder: string) => void;  // exactly 2 stages picked: one clip from the first still to the second (a new stage)
+  readonly onKeyframes?: (folder: string, action: string) => void;  // exactly 2 stages picked: one clip from the first still to the second (a new stage)
 };
 
 type Est = { known: number; of: number; seconds: number; load: number; parallel?: boolean };
@@ -216,10 +221,12 @@ function animNote(src: AnimSource): string {
   return `replaces ${src.replace} clip${src.replace > 1 ? "s" : ""}`;
 }
 
-/** The Animate block of a Run menu: pick the source folder, then Animate (48 fps, RIFE in the same job) or Keyframes. */
-function AnimateForm({ sources, src, stages, why, batchHint, onPickSource, onRun, onKeyframes }: {
-  readonly sources: AnimSource[]; readonly src?: AnimSource; readonly stages: number; readonly why: (a: string) => string; readonly batchHint: boolean;
-  readonly onPickSource: (f: string) => void; readonly onRun: (a: string, folder: string) => void; readonly onKeyframes?: (folder: string) => void;
+/** The Animate block of a Run menu: pick the source folder, then Animate (48 fps, RIFE in the same job) or Keyframes, each on
+ *  every target shown (Comfy Cloud, RunPod). */
+function AnimateForm({ sources, src, stages, why, runs, batchHint, onPickSource, onRun, onKeyframes }: {
+  readonly sources: AnimSource[]; readonly src?: AnimSource; readonly stages: number; readonly why: (a: string) => string;
+  readonly runs: readonly (typeof ANIMATE_RUNS)[number][]; readonly batchHint: boolean;
+  readonly onPickSource: (f: string) => void; readonly onRun: (a: string, folder: string) => void; readonly onKeyframes?: (folder: string, action: string) => void;
 }) {
   const noStill = !src || src.missing.length > 0;
   return (
@@ -240,18 +247,20 @@ function AnimateForm({ sources, src, stages, why, batchHint, onPickSource, onRun
         {src && (src.missing.length > 0 || src.replace > 0) && <div className={`afnote ${src.missing.length ? "warn" : ""}`}
           title={src.replace ? "the old clip moves to Previous versions" : undefined}>{animNote(src)}</div>}
         <div className="afgos">
-          <button className="afgo interp" disabled={noStill || !!why("animate_rife")} title={why("animate_rife") || ACTIONS.animate_rife.tip} onClick={() => onRun("animate_rife", src!.f)}>
-            <span className="afgo-main">Animate</span>
-            <span className="afgo-play">▶</span>
-            <span className="afgo-sub">48 fps{batchHint ? " · → batch" : ""}</span>
-          </button>
-          {onKeyframes && stages === 2 && <button className="afgo keyframes" disabled={noStill || !!why("animate_rife")}
-            title={why("animate_rife") || "one 48 fps clip from the first still to the second (MiniMax first + last frame): a new stage after the second, its motion the two motions joined as a draft (rewrite it as one continuous take)"}
-            onClick={() => onKeyframes(src!.f)}>
+          {runs.map(({ action, where }) => (
+            <button key={action} className="afgo interp" disabled={noStill || !!why(action)} title={why(action) || ACTIONS[action].tip} onClick={() => onRun(action, src!.f)}>
+              <span className="afgo-main">Animate</span>
+              <span className="afgo-play">▶</span>
+              <span className="afgo-sub">48 fps · {where}{batchHint && action === BATCHED ? " · → batch" : ""}</span>
+            </button>
+          ))}
+          {onKeyframes && stages === 2 && runs.map(({ action, where }) => <button key={action} className="afgo keyframes" disabled={noStill || !!why(action)}
+            title={why(action) || `one 48 fps clip from the first still to the second (MiniMax first + last frame) on ${where}: a new stage after the second, its motion the two motions joined as a draft (rewrite it as one continuous take)`}
+            onClick={() => onKeyframes(src!.f, action)}>
             <span className="afgo-main">Animate between</span>
             <span className="afgo-play">▶</span>
-            <span className="afgo-sub">first still → second still</span>
-          </button>}
+            <span className="afgo-sub">first still → second · {where}</span>
+          </button>)}
         </div>
       </>}
     </div>
@@ -265,9 +274,8 @@ export function RunMenu({ project, ids, label, workFolder, why, onGo, sources, a
   const off = useHiddenActions();
   const shown = (a?: string) => !!a && !off.has(a) && (!allow || allow.has(a));
   const src = sources.find((x) => x.f === pick) ?? sources.find((x) => x.f === workFolder) ?? sources[0];
-  const batchArmed = useBatchArmed();
-  const animTarget = useAnimateTarget();  // both hooks run on every render: skipping one when disarmed crashes the page on arming
-  const batchHint = batchArmed && animTarget === "runpod";  // "Start batch" armed: animate clicks queue
+  const batchArmed = useBatchArmed();  // armed: RunPod animate clicks queue into the batch
+  const animRuns = ANIMATE_RUNS.filter((r) => shown(r.action));
   useOutside(open, () => setOpen(false), ".runmenu");
   const none = ids.length === 0;
   const est = useEstimate(project, ids, open).data;
@@ -292,8 +300,8 @@ export function RunMenu({ project, ids, label, workFolder, why, onGo, sources, a
             <span className="dim">Takes</span>
             <span className="seg">{[1, 2, 4].map((n) => <button key={n} className={nTakes === n ? "on" : ""} onClick={() => setPreviewTakes(n)}>×{n}</button>)}</span>
           </div>}
-          {shown("animate_rife") && <AnimateForm sources={sources} src={src} stages={ids.length} why={why} batchHint={batchHint} onPickSource={setPick} onRun={runIt}
-            onKeyframes={onKeyframes && ((f) => { setOpen(false); onKeyframes(f); })} />}
+          {animRuns.length > 0 && <AnimateForm sources={sources} src={src} stages={ids.length} why={why} runs={animRuns} batchHint={batchArmed} onPickSource={setPick} onRun={runIt}
+            onKeyframes={onKeyframes && ((f, a) => { setOpen(false); onKeyframes(f, a); })} />}
         </div>
       )}
     </span>
@@ -308,7 +316,6 @@ const hasModifier = (e: KeyboardEvent) => e.metaKey || e.ctrlKey || e.altKey;
 const targetIn = (e: KeyboardEvent, sel: string) => !!(e.target as Element).closest?.(sel);
 const isReview = (phase: Phase) => phase === "animate" || phase === "interp";
 const isUpscaleStep = (phase: Phase) => phase === "upscale" || phase === "finish";
-const isAnimateAction = (a: string) => a === "animate" || a === "animate_rife";
 
 /** The folder a phase works in: what its ✓ applies to and what its Run acts on. */
 function phaseFolder(phase: Phase, upTarget: string, animFolder: string): string {
@@ -332,7 +339,7 @@ function firstOpenPhase(st: Stage[]): Phase {
   return "interp";
 }
 
-type WhyCtx = { p: Project; stages: Stage[]; folder: string; animFolder: string; localDown: boolean };
+type WhyCtx = { p: Project; stages: Stage[]; folder: string; animFolder: string; localDown: boolean; noRunpod: boolean };
 
 /** The first stage among `ids` with no motion prompt (animate refuses those). */
 function noMotionStage(ids: number[], stages: Stage[]) {
@@ -351,6 +358,7 @@ function finishBlock(ids: number[], c: WhyCtx): string {
 function disabledReason(a: string, ids: number[], c: WhyCtx): string {
   if (!ids.length && a !== "dry_run") return "no stages to run";
   if (LOCAL_ACTIONS.has(a) && c.localDown) return "local ComfyUI is down";
+  if (a === BATCHED && c.noRunpod) return "RunPod isn't set up: RUNPOD_API_KEY (and the RUNPOD_* settings) in .env";
   if (a === "interpolate" && ids.some((i) => !c.p.folders[c.animFolder]?.clips[i])) return `needs a clip in ${c.animFolder || "root"}/videos — animate first`;
   const noMotion = isAnimateAction(a) ? noMotionStage(ids, c.stages) : undefined;
   if (noMotion !== undefined) return `stage ${noMotion} has no motion prompt — open its drawer and write one`;
@@ -450,7 +458,6 @@ export default function Board({ name }: { readonly name: string }) {
   const health = useHealth().data;
   const run = useRun(name);
   const batchArmed = useBatchArmed();
-  const animTarget = useAnimateTarget();
   const batchAdd = useAnimateBatchAdd(name);
   const [sel, setSel] = useState<Set<number>>(new Set());
   const lastSel = useRef<number | null>(null);
@@ -581,7 +588,7 @@ export default function Board({ name }: { readonly name: string }) {
   // ...or it already holds this step's output: like Upscale, Finish lists the ✓'d upscales and Animate the ✓'d stills of its folder
   const ready = (s: Stage) => readyFor(s, phase, folder, animFolder, active, has);
   // Animate (animate_rife) lands its result in interp/, so it is tracked in the ④ Animate phase (phase id "interp")
-  const busyIn = (id: number) => phase === "animate" && active[id]?.action === "animate_rife" ? undefined : active[id];
+  const busyIn = (id: number) => phase === "animate" && isRife(active[id]?.action) ? undefined : active[id];
   const notReady = allStages.filter((s) => !ready(s)).length;
   const stages = allStages.filter((s) => ready(s) && (show === "all" || (show === "done") === doneIn(s, doneKey)));
 
@@ -605,8 +612,9 @@ export default function Board({ name }: { readonly name: string }) {
     const src = action === "interpolate" ? { folder: animFolder } : {};  // interpolate always reads the Animate folder's clips
     const f = (extra.folder as string | undefined) ?? folder;
     const onError = (e: Error) => setMsg(`error: ${e.message}`);
-    // armed "Start batch" + RunPod target: animate clicks queue on the server and fire as one job at the batch size
-    if (sendFolder && batchArmed && animTarget === "runpod") {
+    if (isRife(action)) setLastAnimate(action);  // what `r` re-rolls with
+    // armed "Start batch": RunPod animate clicks queue on the server and fire as one job at the batch size
+    if (action === BATCHED && batchArmed) {
       batchAdd.mutate({ action, stages: ids, folder: f }, {
         onSuccess: (r) => {
           if (!r.job) { setMsg(`batch: ${r.pending}/${r.size} queued`); return; }  // still accumulating: nothing renders yet
@@ -619,10 +627,10 @@ export default function Board({ name }: { readonly name: string }) {
     run.mutate({ action, stages: ids, folder: sendFolder ? folder : undefined, ...takes, ...extra, ...src }, { onSuccess: () => settleDone(action, f, ids), onError });
   };
   // the two picked stages in board order -> a new stage animating from the first still to the second, then animate it
-  const keyframeClip = (f: string) => api<Stage>(`/projects/${name}/keyframes`, "POST", { stages: allStages.map((s) => s.id).filter((i) => sel.has(i)) })
-    .then(async (n) => { setSel(new Set()); await proj.refetch(); setMsg(`stage ${n.id}: clip between the two stills`); await go("animate_rife", [n.id], { folder: f }); })
+  const keyframeClip = (f: string, action: string) => api<Stage>(`/projects/${name}/keyframes`, "POST", { stages: allStages.map((s) => s.id).filter((i) => sel.has(i)) })
+    .then(async (n) => { setSel(new Set()); await proj.refetch(); setMsg(`stage ${n.id}: clip between the two stills`); await go(action, [n.id], { folder: f }); })
     .catch(showMsgErr);
-  const whyCtx: WhyCtx = { p, stages: allStages, folder, animFolder, localDown: !!health && !health.local };
+  const whyCtx: WhyCtx = { p, stages: allStages, folder, animFolder, localDown: !!health && !health.local, noRunpod: !!health && !health.runpod };
   const disabledWhy = (a: string, ids: number[] = []) => disabledReason(a, ids, whyCtx);
   const toggle = (id: number, range = false) => setSel((prev) => {
     const n = new Set(prev);
@@ -646,7 +654,8 @@ export default function Board({ name }: { readonly name: string }) {
   const curId = cur !== null && stages.some((s) => s.id === cur) ? cur : null;
   const redo = (id: number) => {
     const from = phase === "interp" ? animFolder : folder;  // the Animate phase reviews interp/ clips; it re-animates from the stills folder
-    if (p.folders[from]?.stills[id] && !disabledWhy("animate_rife", [id])) void go("animate_rife", [id], { folder: from });
+    const a = lastAnimate();  // the target of the last Animate clicked
+    if (p.folders[from]?.stills[id] && !disabledWhy(a, [id])) void go(a, [id], { folder: from });
   };
   const stageKey = (e: KeyboardEvent, id: number) => {
     if (e.key === "d") void markDone([id], !doneIn(stageOf(id), doneKey));
@@ -739,7 +748,7 @@ export default function Board({ name }: { readonly name: string }) {
             title={bulkDoneTip(sel.size, allSelDone, folder)}
             onClick={() => { void markDone(selected, !allSelDone); clearIfSelection(selected); }}>✓</button>
           <RunMenu project={name} ids={runIds} label="Run" workFolder={folder} allow={isUpscaleStep(phase) ? allowFor(folder) : undefined} sources={animSources(p, runIds)} why={(a) => disabledWhy(a, runIds)} onGo={(a, f) => void go(a, runIds, f === undefined ? {} : { folder: f })}
-            onKeyframes={sel.size === 2 ? (f) => void keyframeClip(f) : undefined} />
+            onKeyframes={sel.size === 2 ? (f, a) => void keyframeClip(f, a) : undefined} />
           <button className="btn" title="add a stage" onClick={() => void api(`/projects/${name}/stages`, "POST").then(() => proj.refetch())}>＋</button>
         </div>
       </div>
@@ -1062,7 +1071,7 @@ function readyFor(s: Stage, phase: Phase, folder: string, animFolder: string, ac
   if (phase === "upscale") return doneIn(s, "preview") || has(s, folder, "stills");
   if (phase === "finish") return UP_TARGETS.some((f) => doneIn(s, f)) || has(s, "finish", "stills");
   if (phase === "animate") return doneIn(s, folder) || has(s, folder, "clips");
-  if (phase === "interp") return doneIn(s, clipKey(animFolder)) || has(s, INTERP, "clips") || active[s.id]?.action === "animate_rife";
+  if (phase === "interp") return doneIn(s, clipKey(animFolder)) || has(s, INTERP, "clips") || isRife(active[s.id]?.action);
   if (phase === "cut") return has(s, INTERP, "clips") || has(s, animFolder, "clips") || has(s, CUT, "clips");
   return true;
 }

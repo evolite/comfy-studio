@@ -63,7 +63,7 @@ export type LoraCombo = { kind: LoraKind; loras: Record<string, number>; note?: 
 export type LoraLibrary = Record<LoraKind, Record<string, LoraEntry>> & {
   combos: Record<string, LoraCombo>; ignore: string[]; discovered: Discovered[]; literal_video: string[]; local_up: boolean;
 };
-export type Health = { local: boolean; local_server: string; cloud_key: boolean };
+export type Health = { local: boolean; local_server: string; cloud_key: boolean; runpod: boolean };  // runpod: RUNPOD_API_KEY is set
 
 /** A failed API call. One nobody catches (`void api(...)`) reaches the on-screen error in App. */
 export class ApiError extends Error {

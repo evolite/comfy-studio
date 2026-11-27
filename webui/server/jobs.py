@@ -3,8 +3,8 @@ comfy-queue user service), which starts each one's `project.py` as its own proce
 progress; both sides share the durable store (jobstore.py), so restarting the web server (or the daemon) leaves running
 jobs alone.
 
-Lanes: `cloud` (paid cloud jobs), `local` (local ComfyUI jobs) and `runpod` (animate on our RunPod pod, when that is the ⚙
-animate target) each run one job at a time (concurrent i2v submissions break the backend; one GPU locally and on the pod);
+Lanes: `cloud` (paid Comfy Cloud jobs), `local` (local ComfyUI jobs) and `runpod` (animate on our RunPod pod) each run one
+job at a time, independently of each other (concurrent i2v submissions break the backend; one GPU locally and on the pod);
 `free` (edit, dry-run, new) runs immediately.
 
 A failed job in a lane (not `free`: its failures don't fix themselves) is submitted again RETRY_AFTER later, up to
@@ -75,16 +75,22 @@ def save_edit_timing(kind, seconds, frames):
         pass
 
 
+def animate_action(target):
+    """The web UI's Animate action id on a target: `animate_rife` (Comfy Cloud, the id older job rows carry), `animate_rife_<target>`."""
+    return "animate_rife" if target == "cloud" else f"animate_rife_{target}"
+
+
 # action -> (project.py args, cost, lane). The render steps come from pipeline/steps.py (one entry per step x target); the rest is here.
 ACTIONS = {
     "dry_run": (["generate", "--dry-run"], "free", "free"),
     "local_new": (["generate", "--local", "--new"], "paid", "local"),  # fresh cloud preview, then the local IL pass
     **{action: (["generate", *flags], "free" if target == "local" else "paid", target)
        for (_, target), (action, flags) in steps.ACTION_IDS.items()},
-    "animate_rife": (["animate"], "paid", "cloud"),  # i2v + RIFE in the same job: <folder>/videos/ and interp/videos/
+    # i2v + RIFE in the same job (<folder>/videos/ and interp/videos/), one action per target animate supports
+    **{animate_action(target): (["animate", "--target", target], "paid", target) for target in steps.STEPS["animate"].targets},
     "edit": (["edit"], "free", "free"),
 }
-ANIMATE = ("animate_rife",)  # build_argv pins their --target (the ⚙ setting at submit time); runpod ones run in the runpod lane
+ANIMATE = tuple(animate_action(t) for t in steps.STEPS["animate"].targets)
 EVENT = "::event "  # pipeline/events.py PREFIX: a machine-readable progress line (stage status, timings, prompt ids)
 NO_JOB = "no such job"
 LOCAL_DEFAULT = config.LOCAL_COMFY_URL
@@ -102,9 +108,7 @@ EDIT_FLAGS = {"audio": "--audio", "beat_times_file": "--beat-times-file", "start
 class Job:
     def __init__(self, jid, project, action, argv, req):
         self.id, self.project, self.action, self.argv, self.req = jid, project, action, argv, req
-        self.cost, self.lane = ACTIONS[action][1:]
-        if action in ANIMATE and argv[argv.index("--target") + 1] == "runpod":
-            self.lane = "runpod"  # its own lock: a pod session doesn't hold up the cloud image jobs
+        self.cost, self.lane = ACTIONS[action][1:]  # a stored row keeps the lane it was made with (from_data)
         self.status = "queued"  # queued | running | done | failed | cancelled
         self.lines = []
         self.stage_status = {}
@@ -289,8 +293,8 @@ class Manager:
 
     @staticmethod
     def _clip_argv(action, req, folder, stages):
-        """animate's arguments: the stills' folder, the stages, and the ⚙ animate target at submit time."""
-        return ([folder] if folder else []) + list(map(str, stages)) + ["--target", config.animate_target()]
+        """animate's arguments after `--target` (in ACTIONS): the stills' folder and the stages."""
+        return ([folder] if folder else []) + list(map(str, stages))
 
     @staticmethod
     def _check_motion(cfg: dict, stages: list) -> None:
@@ -422,11 +426,11 @@ class Manager:
         return [Job.from_data(d) for d in jobstore.by_status("held")]
 
     def add_to_batch(self, project, action, req):
-        """The web UI's armed "Start batch" (RunPod target): animate clicks, from any project, wait as `held` jobs (one per
+        """The web UI's armed "Start batch": RunPod animate clicks, from any project, wait as `held` jobs (one per
         project, action and folder; a click on the same one adds its stages) and are released together once the ⚙ batch
         size is reached, so the whole batch shares one pod start. Released, they run one after another in the runpod lane."""
-        if action not in ANIMATE:
-            raise ApiError(f"{action} can't be batched", 400)
+        if action != animate_action("runpod"):
+            raise ApiError(f"{action} can't be batched (only RunPod Animate is)", 400)
         stages = [int(s) for s in req.get("stages") or []]
         if not stages:
             raise ApiError("a batch needs stage ids", 400)

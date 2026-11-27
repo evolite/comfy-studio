@@ -40,7 +40,7 @@ Top-level `video_megapixels` (i2v clip size; template default 0.4 = 512x768 at 2
                                                      <folder>/videos/; default = the project root (stage_N.png -> videos/)
                                                      every clip is also interpolated x2 (RIFE, 48 fps) in the same job -> interp/videos/
                                                      --target: Comfy Cloud or our RunPod pod (started on demand, bills per hour
-                                                     while up, deletes itself when idle; pipeline/runpod_pod.py); default = ⚙ setting
+                                                     while up, deletes itself when idle; pipeline/runpod_pod.py); default = cloud
   python3 project.py <name> edit [folder] [animate|stills] [N...] [make_edit.py args]   beat-synced edit (free)
                                                      folder as for animate; `animate` = cut that folder's clips (errors if none),
                                                      `stills` = its stage_N.png; N... = only those stages, in that order;
@@ -630,8 +630,8 @@ def main():
     p = add("animate", cmd_animate)
     p.add_argument("args", nargs="*", metavar="[folder] [N..]")
     p.add_argument("--rife", action="store_true", help=argparse.SUPPRESS)  # always on now; still accepted from older job argv
-    p.add_argument("--target", choices=("cloud", "runpod"), default=config.animate_target(),
-                   help="Comfy Cloud, or our RunPod pod (started on demand; pipeline/runpod_pod.py); default: the ⚙ animate target")
+    p.add_argument("--target", choices=("cloud", "runpod"), default="cloud",
+                   help="Comfy Cloud (default), or our RunPod pod (started on demand; pipeline/runpod_pod.py)")
     p.add_argument("--dry-run", action="store_true", help="build and check every clip graph; nothing is queued or paid (the pod isn't started)")
     p = add("edit", cmd_edit)
     p.add_argument("extra", nargs=argparse.REMAINDER)

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { api, VoiceEntry, VoiceSlot } from "./api";
 import { RefChip, saveStateClass } from "./controls";
-import { useAnimateTarget, useVoices } from "./hooks";
+import { useHealth, useVoices } from "./hooks";
 import { useBatchArmed } from "./runPrefs";
 
 const NAME_RE = /^[a-z0-9_]+$/;
@@ -85,19 +85,19 @@ function Editor({ name, e, onDone }: { readonly name: string; readonly e: VoiceE
   );
 }
 
-/** Render this voice's sample: (re)make its stage in the samples project, then Animate it (queued into the batch
- *  when "Batch" is armed on RunPod, like an Animate click on the board). Paid: one clip. */
+/** Render this voice's sample: (re)make its stage in the samples project, then Animate it on Comfy Cloud or RunPod (a RunPod
+ *  one is queued into the batch when "Batch" is armed, like a RunPod Animate click on the board). Paid: one clip. */
 function MakeSample({ name, e }: { readonly name: string; readonly e: VoiceEntry }) {
   const qc = useQueryClient();
   const armed = useBatchArmed();
-  const target = useAnimateTarget();  // both hooks run every render (a skipped hook crashes the page)
-  const batch = armed && target === "runpod";
+  const runpod = !!useHealth().data?.runpod;
   const [msg, setMsg] = useState("");
-  const go = async () => {
-    if (!confirm(`Render a sample clip for ${e.label || name}? (one paid Animate${batch ? ", queued into the batch" : ""})`)) return;
+  const go = async (target: "cloud" | "runpod") => {
+    const batch = armed && target === "runpod";
+    if (!confirm(`Render a sample clip for ${e.label || name}? (one paid Animate on ${target === "runpod" ? "RunPod" : "Comfy Cloud"}${batch ? ", queued into the batch" : ""})`)) return;
     try {
       const t = await api<{ project: string; stage: number; folder: string }>(`/voices/${name}/sample`, "POST");
-      const req = { action: "animate_rife", stages: [t.stage], folder: t.folder };
+      const req = { action: target === "runpod" ? "animate_rife_runpod" : "animate_rife", stages: [t.stage], folder: t.folder };
       if (batch) {
         const r = await api<{ job: unknown; pending: number; size: number }>(`/projects/${t.project}/animate-batch`, "POST", req);
         setMsg(r.job ? "sent with the batch" : `batch ${r.pending}/${r.size}`);
@@ -111,8 +111,9 @@ function MakeSample({ name, e }: { readonly name: string; readonly e: VoiceEntry
     } catch (error_) { setMsg(`error: ${(error_ as Error).message}`); }
   };
   return <>
-    <button type="button" className="btn sm" title="render this voice saying the sample line (the samples project's first stage) as its sample" onClick={() => void go()}>
+    <button type="button" className="btn sm" title="render this voice saying the sample line (the samples project's first stage) as its sample, on Comfy Cloud" onClick={() => void go("cloud")}>
       {e.sample_mtime ? "re-make sample" : "make sample"}</button>
+    {runpod && <button type="button" className="btn sm" title={`the same sample on RunPod${armed ? " (queued into the armed batch)" : ""}`} onClick={() => void go("runpod")}>on RunPod</button>}
     {msg && <span className="dim">{msg}</span>}
   </>;
 }
