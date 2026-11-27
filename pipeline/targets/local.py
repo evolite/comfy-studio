@@ -102,12 +102,12 @@ TEMPLATE_KREA_VAE = "qwen_image_vae.safetensors"
 
 
 def localize_krea(graph: dict) -> dict:
-    """The Krea2 nodes on local files: the UNet loader becomes the local fp8 checkpoint (unless `krea_unet` is one of the local-only
-    UNets, then that UNet is loaded as it is), the template's VAE (a `krea_vae` setting is kept as is) and the Krea2 chain's LoRA
+    """The Krea2 nodes on local files: the UNet loader becomes the local fp8 checkpoint (unless `krea_unet` is one this machine has:
+    `local_only_unets` or `local_unets`, i.e. also on the cloud; then that UNet is loaded as it is), the template's VAE (a `krea_vae` setting is kept as is) and the Krea2 chain's LoRA
     names (30:3xx) are mapped."""
     m = local_models()
     g = json.loads(json.dumps(graph))
-    if g["30:10"]["inputs"].get("unet_name") not in m["local_only_unets"]:
+    if g["30:10"]["inputs"].get("unet_name") not in m["local_only_unets"] + m.get("local_unets", []):
         g["30:10"] = {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": m["krea_checkpoint"]}}
     if g["30:12"]["inputs"]["vae_name"] == TEMPLATE_KREA_VAE:
         g["30:12"]["inputs"]["vae_name"] = m["krea_vae"]
