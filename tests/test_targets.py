@@ -112,7 +112,8 @@ def test_local_prepare_maps_model_names_and_the_krea_stand_in(proj):
 
 
 def test_step_support_matrix():
-    assert not steps.STEPS["hires"].supports("cloud", "full") and steps.STEPS["hires"].supports("local", "full")
+    assert steps.STEPS["hires"].supports("cloud", "full") and steps.STEPS["hires"].supports("local", "full")
+    assert not steps.STEPS["hires"].supports("runpod", "full")
     assert not steps.STEPS["il"].supports("local", "krea2") and not steps.STEPS["main"].supports("local", "full")
 
 
