@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, clipKey, doneIn, fileUrl, Job, Project } from "./api";
+import { api, clipKey, doneIn, fileUrl, Job, Project, StageCost, stepsLine, usd } from "./api";
 import { hoverPlay } from "./Board";
 import Lightbox from "./Lightbox";
-import { useJobs, useProject, useRun } from "./hooks";
+import { useCosts, useJobs, useProject, useRun } from "./hooks";
 import { MixPreview } from "./MixPreview";
 import { ScenarioControls, StartSlider, useDefaultBeats, type Fit, type Music } from "./Music";
 
@@ -260,8 +260,9 @@ function SourceCard({ p, mode, folder, sfolder, eligible, stillFolders, progress
 }
 
 /** One shot in the timeline: thumb, clip/still switch, audio mute (trim clips in the board's Cut phase). */
-function Chip({ it, i, dragging, clip, thumb, canSwitch, audible, muted, onDragStart, onDrop, onDrop_, onSwitch, onMute }: {
+function Chip({ it, i, dragging, clip, thumb, canSwitch, audible, muted, cost, onDragStart, onDrop, onDrop_, onSwitch, onMute }: {
   readonly it: Item; readonly i: number; readonly dragging: boolean; readonly clip: boolean; readonly thumb: string; readonly canSwitch: boolean; readonly audible: boolean; readonly muted: boolean;
+  readonly cost?: StageCost;
   readonly onDragStart: () => void; readonly onDrop: () => void; readonly onDrop_: () => void; readonly onSwitch: () => void; readonly onMute: () => void;
 }) {
   const icon = clip ? "🎞" : "🖼";
@@ -275,6 +276,7 @@ function Chip({ it, i, dragging, clip, thumb, canSwitch, audible, muted, onDragS
       </div>
       <div className="chip-bar">
         <b>#{it.id}</b>
+        {cost && cost.jobs > 0 && <span className="chip-cost" title={`stage #${it.id} on Comfy Cloud: ${cost.jobs} jobs (re-rolls included)\n${stepsLine(cost.steps)}`}>{usd(cost.usd)}{cost.pending > 0 && "…"}</span>}
         {canSwitch
           ? <button className="chip-t" title={clip ? "cut as its clip — click to show its still" : "shown as its still — click to cut its clip"} onClick={stop(onSwitch)}>{icon}</button>
           : <span className="chip-kind">{icon}</span>}
@@ -514,6 +516,7 @@ function useEditJob(jobs: Job[], name: string, synced: boolean) {
 export default function Compose({ name }: { readonly name: string }) {
   const qc = useQueryClient();
   const proj = useProject(name);
+  const costs = useCosts(name).data;
   const audio = useQuery({ queryKey: ["audio"], queryFn: () => api<Audio>("/audio") }).data;
   const run = useRun(name);
   const jobs = useJobs().data ?? [];
@@ -601,6 +604,7 @@ export default function Compose({ name }: { readonly name: string }) {
   };
   const pickMode = (m: Mode) => { setMode(m); resetStrip(); if (m === "mix") setFolder(""); };
   const clipsIn = items.filter((i) => isClip(i.id)).length;
+  const pickedCost = [...new Set(items.map((i) => String(i.id)))].reduce((t, id) => t + (costs?.stages[id]?.usd ?? 0), 0);
   const canRender = !editing && items.length > 0 && eligible.includes(folder) && unapproved.length === 0;
   const mixCount = mode === "mix" ? ` · ${plural(clipsIn, "clip")}, ${plural(items.length - clipsIn, "still")}` : "";
   const canSwitch = (id: number) => mode === "mix" && !!fs?.clips?.[id] && !!sfs?.stills?.[id];
@@ -613,14 +617,14 @@ export default function Compose({ name }: { readonly name: string }) {
 
       <section className="card cmp-card">
         <div className="cmp-head"><h3>Timeline</h3>
-          <span className="dim">{plural(items.length, "shot")}{mixCount} · drag to reorder</span>
+          <span className="dim">{plural(items.length, "shot")}{mixCount}{pickedCost > 0 && <span title="Comfy Cloud spend on the stages in this edit (each stage once)"> · {usd(pickedCost)}</span>} · drag to reorder</span>
           <span className="spacer" />
           <button className="btn sm" title="back to every stage in stage order" onClick={() => commit(null)}>Reset order</button>
         </div>
         <div className="strip">
           {items.map((it, i) => (
             <Chip key={it.key} it={it} i={i} dragging={drag === i} clip={isClip(it.id)} thumb={thumb(it.id)} canSwitch={canSwitch(it.id)}
-              audible={isClip(it.id)} muted={muted.includes(it.id)}
+              audible={isClip(it.id)} muted={muted.includes(it.id)} cost={costs?.stages[String(it.id)]}
               onDragStart={() => setDrag(i)} onDrop={() => reorder(i)} onDrop_={() => commit(items.filter((x) => x.key !== it.key))}
               onSwitch={() => setKind(it.id, isClip(it.id) ? "still" : "clip")} onMute={() => toggleMute(it.id)} />
           ))}

@@ -23,6 +23,7 @@ import live
 from jobs import ACTIONS, edit_timing, manager
 import run_pipeline  # noqa: E402  # pipeline/ is on sys.path via projects
 import civitai_meta  # noqa: E402
+import costs  # noqa: E402
 import runpod_pod  # noqa: E402
 from targets.models import local_models  # noqa: E402
 
@@ -313,6 +314,13 @@ def stage_sets():
 @app.get("/api/projects/{name}")
 def project_get(name: str):
     return P.get(name)
+
+
+@app.get("/api/projects/{name}/costs")
+def project_costs(name: str):
+    """What the project's cloud jobs cost, per stage and step (pipeline/costs.py)."""
+    P.project_dir(name)  # 404 for an unknown project
+    return costs.summary(name)
 
 
 @app.put("/api/projects/{name}/settings")

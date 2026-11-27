@@ -1,8 +1,8 @@
 import SettingsButton from "./AppSettings";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { ApiError, api, fileUrl, ProjectRow, useHash } from "./api";
-import { useAnimateBatch, useAnimateTarget, useCredits, useHealth, useJobs, useLiveUpdates, useProject, useRunpodBalance, useUnseen } from "./hooks";
+import { ApiError, api, fileUrl, ProjectRow, stepsLine, usd, useHash } from "./api";
+import { useAnimateBatch, useAnimateTarget, useCosts, useCredits, useHealth, useJobs, useLiveUpdates, useProject, useRunpodBalance, useUnseen } from "./hooks";
 import Projects from "./Projects";
 import Board from "./Board";
 import OneOff from "./OneOff";
@@ -210,6 +210,20 @@ function ProjectSwitcher({ current, tab }: { readonly current: string; readonly 
   );
 }
 
+/** What this project's Comfy Cloud jobs have cost so far (every render, re-roll and failure included); hover = per step. */
+function CostChip({ project }: { readonly project: string }) {
+  const c = useCosts(project).data;
+  if (!c || (c.usd === 0 && c.pending === 0)) return null;
+  const steps: Record<string, number> = {};
+  for (const s of Object.values(c.stages)) for (const [k, v] of Object.entries(s.steps)) steps[k] = (steps[k] ?? 0) + v;
+  const jobs = Object.values(c.stages).reduce((n, s) => n + s.jobs, 0);
+  return (
+    <span className="costchip" title={`Comfy Cloud spend on this project: ${jobs} jobs\n${stepsLine(steps)}${c.pending ? `\n${c.pending} just finished, price not in yet` : ""}`}>
+      {usd(c.usd)}{c.pending > 0 && "…"}
+    </span>
+  );
+}
+
 /** 🔔: while on, a Pushover message goes out every time the queue empties; it stays on until clicked off. */
 function NotifyButton() {
   const qc = useQueryClient();
@@ -385,6 +399,7 @@ export default function App() {
           <span className="navpill">
             <ProjectSwitcher current={project} tab={tab} />
             <RefChip project={project} />
+            <CostChip project={project} />
             <i className="sep" />
             <nav className="tabs">
               {(oneoff ? ["board", "settings"] : ["board", "compose", "civitai", "settings"]).map((t) => (

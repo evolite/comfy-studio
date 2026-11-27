@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import costs  # noqa: E402
 import events  # noqa: E402
 import history  # noqa: E402
 import image_loras  # noqa: E402
@@ -82,6 +83,8 @@ def _collect_one(ctx, step, needs, out, j, got, target_name: str) -> None:
         print(f"  [{j.tag}] cancelled", flush=True)
         events.stage(j.tag, "cancelled")
         return
+    handle = j.handle.get("id") if isinstance(j.handle, dict) else j.handle
+    costs.record(ctx.name, j.n, step.name, target_name, handle)  # a failed run is billed too
     if j.final and step.save:
         try:
             dest = step.save(ctx, j, out)

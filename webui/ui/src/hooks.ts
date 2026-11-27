@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, Credits, Health, Job, LoraLibrary, Project, Registry, RunpodBalance, VoiceLibrary } from "./api";
+import { api, Costs, Credits, Health, Job, LoraLibrary, Project, Registry, RunpodBalance, VoiceLibrary } from "./api";
 
 export const useRegistry = () => useQuery({ queryKey: ["registry"], queryFn: () => api<Registry>("/registry"), staleTime: Infinity });
 export const useLoras = () => useQuery({ queryKey: ["loras"], queryFn: () => api<LoraLibrary>("/loras"), staleTime: 30000 });
@@ -20,6 +20,11 @@ export function useProject(name: string) {
   return useQuery({ queryKey: ["project", name], queryFn: () => api<Project>(`/projects/${name}`), refetchInterval: FALLBACK });
 }
 
+/** What the project's cloud jobs cost (refreshed with the project's files; a just-finished job's price lands a few seconds later). */
+export function useCosts(name: string) {
+  return useQuery({ queryKey: ["costs", name], queryFn: () => api<Costs>(`/projects/${name}/costs`), refetchInterval: FALLBACK });
+}
+
 /** The server's live updates (/api/events, webui/server/live.py): each message names what changed, and only that query is
  * refreshed: jobs and the "Start batch" queue (also every 2 s while a job runs, for its progress bar), a project's files, the list. */
 export function useLiveUpdates() {
@@ -29,7 +34,7 @@ export function useLiveUpdates() {
     es.onmessage = (m) => {
       const e = JSON.parse(m.data) as { type: string; name?: string };
       if (e.type === "jobs") { void qc.invalidateQueries({ queryKey: ["jobs"] }); void qc.invalidateQueries({ queryKey: ["animate-batch"] }); }
-      else if (e.type === "project" && e.name) void qc.invalidateQueries({ queryKey: ["project", e.name] });
+      else if (e.type === "project" && e.name) { void qc.invalidateQueries({ queryKey: ["project", e.name] }); void qc.invalidateQueries({ queryKey: ["costs", e.name] }); }
       else if (e.type === "projects") void qc.invalidateQueries({ queryKey: ["projects"] });
     };
     return () => es.close();

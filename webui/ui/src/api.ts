@@ -15,6 +15,13 @@ export type Project = {
   name: string; config: { engine: string; oneoff?: boolean; seed?: number; video_megapixels?: number; video_engine?: string; voice?: string; voices?: Record<string, string>; music?: { beat_times_file?: string; audio?: string }; settings: Record<string, unknown>; stages: Stage[] };
   folders: Record<string, FolderState>; edits: { name: string; mtime: number; size: number; folder: string }[];
 };
+/** What a project's paid jobs cost (pipeline/costs.py): per stage, its total and per step; `pending` = jobs not priced yet. */
+export type StageCost = { usd: number; steps: Record<string, number>; jobs: number; pending: number };
+export type Costs = { usd: number; pending: number; stages: Record<string, StageCost> };
+/** $1.23, or three decimals under a dollar (a preview is about $0.009). */
+export const usd = (v: number) => `$${v.toFixed(v >= 1 ? 2 : 3)}`;
+/** A tooltip line per step: "preview $0.018 · animate $0.410". */
+export const stepsLine = (steps: Record<string, number>) => Object.entries(steps).map(([k, v]) => `${k} ${usd(v)}`).join(" · ");
 export type ProjectRow = { name: string; engine: string; oneoff?: boolean; finished?: boolean; thumb?: number | null; stages: number; stills: number; clips: number; edits: number; mtime: number };
 export type Job = {
   id: string; project: string; action: string; cost: "paid" | "free"; lane: string; status: string; returncode: number | null;
