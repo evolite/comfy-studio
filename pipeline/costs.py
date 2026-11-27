@@ -106,12 +106,12 @@ def _key(r: dict) -> tuple:
     return r["t"], r["project"], r["stage"], r.get("job")
 
 
-def _usd(r: dict, credits: dict, shares: dict):
+def _usd(r: dict, prices: dict, shares: dict):
     """A job's price in dollars, or None while it isn't known yet."""
     if r["target"] == "runpod":
         usd, live = shares.get(_key(r), (0, False))
         return None if live else usd
-    c = credits.get(r.get("job"), 0 if r["t"] < time.time() - UNBILLED_AFTER else None)
+    c = prices.get(r.get("job"), 0 if r["t"] < time.time() - UNBILLED_AFTER else None)
     return None if c is None else c / CREDITS_PER_USD
 
 
@@ -119,13 +119,13 @@ def summary(project: str) -> dict:
     """{"usd": total, "pending": jobs without a final price yet, "stages": {id: {"usd", "steps": {step: usd}, "jobs", "pending"}}}.
     A pending pod job's running share is already in `usd`."""
     rows = [r for r in _entries(project) if r["target"] in PAID]
-    credits = _prices(rows)
+    prices = _prices(rows)
     shares = _pod_shares() if any(r["target"] == "runpod" for r in rows) else {}
     out = {"usd": 0.0, "pending": 0, "stages": {}}
     for r in rows:
         s = out["stages"].setdefault(r["stage"], {"usd": 0.0, "steps": {}, "jobs": 0, "pending": 0})
         s["jobs"] += 1
-        usd = _usd(r, credits, shares)
+        usd = _usd(r, prices, shares)
         if usd is None:
             s["pending"] += 1
             out["pending"] += 1

@@ -158,6 +158,9 @@ def seedvr_nodes(src, resolution=None, model="seedvr2_ema_3b_fp8_e4m3fn.safetens
     }
 
 
+HIRES_LOAD, HIRES_UP = "hires:load", "hires:up"  # node ids the hires graph links to
+
+
 def hires_graph(krea_graph: dict, image_name: str, scale=None, denoise=None, vae=None, upscale_model=None) -> dict:
     """The Krea2 base graph (project.preview_graph: loaders, LoRAs, prompt, base KSampler 30:3) turned into a latent upscale of an
     existing still: LoadImage -> VAEEncode -> SesquiLSR (Wan 2.1 latents = Krea2's VAE) x`scale` (default 1.5, max 2.0) -> Krea2
@@ -170,25 +173,25 @@ def hires_graph(krea_graph: dict, image_name: str, scale=None, denoise=None, vae
     if vae:
         g["30:12"] = {**g["30:12"], "inputs": {**g["30:12"]["inputs"], "vae_name": vae}}
     sampler = g.pop("30:3")
-    g["hires:load"] = {"class_type": "LoadImage", "inputs": {"image": image_name}}
+    g[HIRES_LOAD] = {"class_type": "LoadImage", "inputs": {"image": image_name}}
     if upscale_model:
         m = re.search(r"(?<![a-z0-9])(\d)x|(?<![a-z0-9])x(\d)", upscale_model.lower())
         factor = int(m.group(1) or m.group(2)) if m else 4
         g.update({
             "hires:model": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": upscale_model}},
-            "hires:px": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["hires:model", 0], "image": ["hires:load", 0]}},
+            "hires:px": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["hires:model", 0], "image": [HIRES_LOAD, 0]}},
             "hires:fit": {"class_type": "ImageScaleBy", "inputs": {"image": ["hires:px", 0], "upscale_method": "lanczos",
                                                                     "scale_by": (scale or 1.5) / factor}},
-            "hires:up": {"class_type": "VAEEncode", "inputs": {"pixels": ["hires:fit", 0], "vae": ["30:12", 0]}},
+            HIRES_UP: {"class_type": "VAEEncode", "inputs": {"pixels": ["hires:fit", 0], "vae": ["30:12", 0]}},
         })
     else:
         g.update({
-            "hires:enc": {"class_type": "VAEEncode", "inputs": {"pixels": ["hires:load", 0], "vae": ["30:12", 0]}},
-            "hires:up": {"class_type": "SesquiLatentUpscale", "inputs": {
+            "hires:enc": {"class_type": "VAEEncode", "inputs": {"pixels": [HIRES_LOAD, 0], "vae": ["30:12", 0]}},
+            HIRES_UP: {"class_type": "SesquiLatentUpscale", "inputs": {
                 "latent": ["hires:enc", 0], "model_format": "Wan 2.1", "scale": scale or 1.5, "half_precision": True}},
         })
     g.update({
-        "hires:ks": {"class_type": "KSampler", "inputs": {**sampler["inputs"], "latent_image": ["hires:up", 0],
+        "hires:ks": {"class_type": "KSampler", "inputs": {**sampler["inputs"], "latent_image": [HIRES_UP, 0],
                                                          "seed": secrets.randbits(48), "denoise": denoise or 0.05}},
         "hires:dec": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["hires:ks", 0], "vae": ["30:12", 0], "tile_size": 512,  # 1024 needs ~3.4 GB on top of the resident Krea2 UNet: CUDA OOM on 16 GB
                                                                 "overlap": 64, "temporal_size": 64, "temporal_overlap": 8}},

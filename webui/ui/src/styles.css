@@ -474,6 +474,7 @@ textarea { width:100%; resize:vertical; font:12.5px/1.45 ui-monospace, monospace
 .prompt .txt, .prompt .dim { display:block; }
 /* the click-outside-to-close layer: under the dialog's content, inside its stacking context */
 .backdrop { position:absolute; inset:0; z-index:-1; padding:0; border:0; background:none; cursor:default; }
+.lightbox .lb-bar, .lightbox .lb-body { pointer-events:none; } .lightbox .lb-bar > *, .lightbox .lb-body > * { pointer-events:auto; }
 button.msg { display:block; width:100%; border:0; font:inherit; text-align:left; }
 button.msg:not(.err) { color:inherit; }
 button.msg.toast { position:fixed; left:50%; bottom:16px; transform:translateX(-50%); z-index:100; width:auto; max-width:min(640px, calc(100vw - 32px)); margin:0; color:var(--fg); border:1px solid var(--bad); }

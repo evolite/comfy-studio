@@ -217,8 +217,9 @@ function CostChip({ project }: { readonly project: string }) {
   const steps: Record<string, number> = {};
   for (const s of Object.values(c.stages)) for (const [k, v] of Object.entries(s.steps)) steps[k] = (steps[k] ?? 0) + v;
   const jobs = Object.values(c.stages).reduce((n, s) => n + s.jobs, 0);
+  const pending = c.pending ? `\n${c.pending} not final yet (cloud price on its way, or the pod is still up)` : "";
   return (
-    <span className="costchip" title={`spend on this project (Comfy Cloud + RunPod): ${jobs} jobs\n${stepsLine(steps)}${c.pending ? `\n${c.pending} not final yet (cloud price on its way, or the pod is still up)` : ""}`}>
+    <span className="costchip" title={`spend on this project (Comfy Cloud + RunPod): ${jobs} jobs\n${stepsLine(steps)}${pending}`}>
       {usd(c.usd)}{c.pending > 0 && "…"}
     </span>
   );
