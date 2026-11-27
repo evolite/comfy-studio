@@ -23,10 +23,10 @@ Top-level `video_megapixels` (i2v clip size; template default 0.4 = 512x768 at 2
                                                      preview/stage_N.png -> IL/stage_N.png; stops if a preview is missing;
                                                      --local --new: new cloud Krea2 preview first, then the local pass
                                                      --preview --local: the Krea2 base on the local ComfyUI (fp8; models are unloaded first only when the last run used other ones or memory is tight)
-                                                     --hires --local: SesquiLSR latent upscale (x`hires_scale`, default 1.5) + Krea2
+                                                     --hires [--local]: SesquiLSR latent upscale (x`hires_scale`, default 1.5) + Krea2
                                                      re-diffusion (`hires_denoise`, default 0.05; stage LoRAs × `hires_lora_scale`, default 0.5; `hires_prompt` = extra text for this pass; `hires_vae`, default the preview's)
-                                                     of preview/stage_N.png -> hires/stage_N.png;
-                                                     local only (no stage N: every stage without a hires/stage_N.png)
+                                                     of preview/stage_N.png -> hires/stage_N.png; without --local in the cloud (paid), where
+                                                     `upscale_model` upscales the still instead of SesquiLSR (no stage N: every stage without a hires/stage_N.png)
                                                      --finish [--local] [--from hires|IL]: optional SeedVR2 step on an upscale result ->
                                                      finish/stage_N.png (a separate pass, so Krea2 and SeedVR never share VRAM;
                                                      `finish_resolution` short edge, default 1440). Source per stage: --from, else the
@@ -321,9 +321,7 @@ def _check_il_args(a):
 
 def _cmd_hires(a, d):
     if a.preview or a.new or a.il:
-        sys.exit("--hires is its own pass (SesquiLSR latent upscale of the previews); only --local goes with it")
-    if not a.local:
-        sys.exit("--hires runs on the local ComfyUI only (SesquiLSR isn't on Comfy Cloud): add --local")
+        sys.exit("--hires is its own pass (latent upscale of the previews); only --local goes with it")
     todo = a.stage or [i for i in by_id(load_stages(a.name)) if not (d / "hires" / f"stage_{i}.png").exists()]
     ensure_previews(a, todo)
     return run(a, "hires", todo)
@@ -625,7 +623,7 @@ def main():
     p.add_argument("--takes", type=int, default=1, choices=range(1, 9), metavar="K",
                    help="with --preview: render K takes per stage (fresh seed each, round-robin); the first becomes current unless the preview is ✓'d")
     p.add_argument("--il", action="store_true", help="IL + upscale + finish in the cloud (paid) from preview/stage_N.png -> IL/stage_N.png, no new Krea2; the cloud twin of --local")
-    p.add_argument("--hires", action="store_true", help="with --local: SesquiLSR latent upscale + low-denoise Krea2 pass on preview/stage_N.png -> hires/stage_N.png (makes missing previews first)")
+    p.add_argument("--hires", action="store_true", help="SesquiLSR latent upscale (cloud, paid: model upscale instead) + low-denoise Krea2 pass on preview/stage_N.png -> hires/stage_N.png (makes missing previews first); with --local, on the local ComfyUI")
     p.add_argument("--finish", action="store_true", help="optional SeedVR2 step on an upscale result (hires/ or IL/) -> finish/stage_N.png (`finish_resolution` short edge, default 1440); with --local, on the local ComfyUI")
     p.add_argument("--from", dest="src", choices=steps.UPSCALES, help="with --finish: the upscale to start from (default per stage: the ✓'d one, else hires/, else IL/)")
     p.add_argument("--face", action="store_true", help="IL FaceDetailer (cloud, paid; --local = free) on IL/stage_N.png, replacing it; needs stage numbers")

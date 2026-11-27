@@ -3,7 +3,7 @@ size, model + LoRA AutoV2 hashes, so it links the resources), built from the gra
 
 Where the graph comes from, per folder:
     preview  the take's <id>.graph.json (pipeline/takes.py); a take without one gets no metadata
-    hires    the current preview take's graph (the base render) + `Hires upscaler: SesquiLSR`
+    hires    the current preview take's graph (the base render) + `Hires upscaler: SesquiLSR` (a cloud run: its upscale model)
     IL       the same + `Hires upscaler: <the ESRGAN model in IL/_debug/stage_N/graph.json>`
     finish   the same + `Hires upscaler: <its source's upscaler> + SeedVR2` (source: hires/, else IL/)
 Hashes come from the files under config.COMFYUI_MODELS_DIR and are cached in logs/model_hashes.json; a model that isn't on this
@@ -113,12 +113,12 @@ def _preview_graph(d: Path, sid: int, take: str = None):
 
 def _upscale_extra(d: Path, folder: str, sid: int, g: dict):
     """The base render's graph plus the `Hires upscaler` field naming what the folder's pass ran through."""
-    if folder == "hires":
-        return g, {HIRES_UPSCALER: "SesquiLSR"}
-    if folder == "IL":
-        dbg = d / "IL" / "_debug" / f"stage_{sid}" / "graph.json"
+    if folder in ("hires", "IL"):  # a cloud hires run upscales with a model instead of SesquiLSR
+        dbg = d / folder / "_debug" / f"stage_{sid}" / "graph.json"
         model = next((n["inputs"].get("model_name") for n in json.loads(dbg.read_text()).values()
                       if n.get("class_type") == "UpscaleModelLoader"), None) if dbg.is_file() else None
+        if folder == "hires":
+            return g, {HIRES_UPSCALER: Path(model).stem if model else "SesquiLSR"}
         return g, {HIRES_UPSCALER: Path(model).stem} if model else {}
     if folder == "finish":
         src = next((f for f in ("hires", "IL") if (d / f / f"stage_{sid}.png").is_file()), None)

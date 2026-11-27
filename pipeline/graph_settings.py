@@ -6,6 +6,7 @@ keys in project.json (`"settings": {...}` run-wide, or as a stage field to overr
 Node ids are hand-traced from the templates (see AGENTS.md "Node-ID fragility") -- this file is the only
 place tunables' ids live. Prompts, seeds, LoRAs and node pruning stay in each engine's build_graph.
 """
+import re
 import secrets
 
 # Krea2 base pass + final polish -- the same nodes in all three templates.
@@ -41,7 +42,7 @@ _POLISH = {  # krea2 + bgswap: sharpen, grain
 }
 
 SEEDVR_KEYS = {"seedvr", "seedvr_resolution"}  # optional SeedVR2 3B finish (add_seedvr), same in every engine
-HIRES_KEYS = {"hires_scale", "hires_denoise", "hires_vae", "hires_lora_scale", "hires_prompt", "finish_resolution"}  # the local SesquiLSR latent-upscale pass (hires_graph; hires_lora_scale/prompt: steps._hires) + its SeedVR finish step, same in every engine
+HIRES_KEYS = {"hires_scale", "hires_denoise", "hires_vae", "hires_lora_scale", "hires_prompt", "finish_resolution"}  # the SesquiLSR latent-upscale pass (cloud: a pixel-model upscale; hires_graph; hires_lora_scale/prompt: steps._hires) + its SeedVR finish step, same in every engine
 
 FULL = {
     **_KREA,
@@ -157,21 +158,36 @@ def seedvr_nodes(src, resolution=None, model="seedvr2_ema_3b_fp8_e4m3fn.safetens
     }
 
 
-def hires_graph(krea_graph: dict, image_name: str, scale=None, denoise=None, vae=None) -> dict:
+def hires_graph(krea_graph: dict, image_name: str, scale=None, denoise=None, vae=None, upscale_model=None) -> dict:
     """The Krea2 base graph (project.preview_graph: loaders, LoRAs, prompt, base KSampler 30:3) turned into a latent upscale of an
     existing still: LoadImage -> VAEEncode -> SesquiLSR (Wan 2.1 latents = Krea2's VAE) x`scale` (default 1.5, max 2.0) -> Krea2
-    re-diffusion at `denoise` (default 0.05) with the stage's prompt/LoRAs -> tiled decode -> save node 436. Local only:
-    SesquiLatentUpscale isn't on Comfy Cloud. `vae` (setting `hires_vae`, a Wan 2.1-latent VAE) replaces the preview's on 30:12 for
-    this pass's encode + decode (the base decode 30:8 is dropped, so nothing else reads it); unset = the preview's `krea_vae`."""
+    re-diffusion at `denoise` (default 0.05) with the stage's prompt/LoRAs -> tiled decode -> save node 436.
+    SesquiLatentUpscale isn't on Comfy Cloud: with `upscale_model` (an UpscaleModelLoader file, the cloud variant) the still is
+    upscaled in pixel space instead -- the model, then lanczos to x`scale` (the model's factor read off its name, e.g. 4x_..., _x2)
+    -- and encoded at that size. `vae` (setting `hires_vae`, a Wan 2.1-latent VAE) replaces the preview's on 30:12 for this pass's
+    encode + decode (the base decode 30:8 is dropped, so nothing else reads it); unset = the preview's `krea_vae`."""
     g = {k: v for k, v in krea_graph.items() if k not in ("30:5", "49", "30:8", "436")}
     if vae:
         g["30:12"] = {**g["30:12"], "inputs": {**g["30:12"]["inputs"], "vae_name": vae}}
     sampler = g.pop("30:3")
+    g["hires:load"] = {"class_type": "LoadImage", "inputs": {"image": image_name}}
+    if upscale_model:
+        m = re.search(r"(?<![a-z0-9])(\d)x|(?<![a-z0-9])x(\d)", upscale_model.lower())
+        factor = int(m.group(1) or m.group(2)) if m else 4
+        g.update({
+            "hires:model": {"class_type": "UpscaleModelLoader", "inputs": {"model_name": upscale_model}},
+            "hires:px": {"class_type": "ImageUpscaleWithModel", "inputs": {"upscale_model": ["hires:model", 0], "image": ["hires:load", 0]}},
+            "hires:fit": {"class_type": "ImageScaleBy", "inputs": {"image": ["hires:px", 0], "upscale_method": "lanczos",
+                                                                    "scale_by": (scale or 1.5) / factor}},
+            "hires:up": {"class_type": "VAEEncode", "inputs": {"pixels": ["hires:fit", 0], "vae": ["30:12", 0]}},
+        })
+    else:
+        g.update({
+            "hires:enc": {"class_type": "VAEEncode", "inputs": {"pixels": ["hires:load", 0], "vae": ["30:12", 0]}},
+            "hires:up": {"class_type": "SesquiLatentUpscale", "inputs": {
+                "latent": ["hires:enc", 0], "model_format": "Wan 2.1", "scale": scale or 1.5, "half_precision": True}},
+        })
     g.update({
-        "hires:load": {"class_type": "LoadImage", "inputs": {"image": image_name}},
-        "hires:enc": {"class_type": "VAEEncode", "inputs": {"pixels": ["hires:load", 0], "vae": ["30:12", 0]}},
-        "hires:up": {"class_type": "SesquiLatentUpscale", "inputs": {
-            "latent": ["hires:enc", 0], "model_format": "Wan 2.1", "scale": scale or 1.5, "half_precision": True}},
         "hires:ks": {"class_type": "KSampler", "inputs": {**sampler["inputs"], "latent_image": ["hires:up", 0],
                                                          "seed": secrets.randbits(48), "denoise": denoise or 0.05}},
         "hires:dec": {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["hires:ks", 0], "vae": ["30:12", 0], "tile_size": 512,  # 1024 needs ~3.4 GB on top of the resident Krea2 UNet: CUDA OOM on 16 GB

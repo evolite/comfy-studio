@@ -73,7 +73,7 @@ seeds and settings used.
 | Step | Command | Output |
 |---|---|---|
 | ① Preview | `generate [N..] --preview [--local] [--takes K]` | `preview/` (every render kept as a take) |
-| ② Upscale | `generate [N..] --local` (IL) / `--il` (cloud) / `--hires --local` (SesquiLSR) | `IL/`, `hires/` |
+| ② Upscale | `generate [N..] --local` (IL) / `--il` (cloud) / `--hires [--local]` (SesquiLSR; cloud: model upscale) | `IL/`, `hires/` |
 | (face) | `generate N.. --face [--local]` | replaces `IL/stage_N.png` |
 | ③ Finish | `generate [N..] --finish [--local] [--from hires\|IL]` (SeedVR2, optional) | `finish/` |
 | ④ Animate | `animate [folder] [N..] [--target cloud\|runpod] [--dry-run]` (paid; i2v + RIFE ×2 in the same job; `--dry-run` builds every clip graph for free) | `<folder>/videos/` (24 fps) + `interp/videos/` (48 fps) |

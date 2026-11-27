@@ -71,7 +71,7 @@ export const SECTIONS: Section[] = [
       { key: "upscale_cfg", label: "CFG", kind: "slider", min: 1, max: 10, step: 0.1, fold: "Upscale sampler" },
       ...sampler("upscale", "Upscale sampler"),
     ] },
-    { title: "Latent (SesquiLSR)", sub: "→ hires/  (local: latent upscale + Krea2 re-diffusion, adds real texture)", ctls: [
+    { title: "Latent (SesquiLSR)", sub: "→ hires/  (latent upscale + Krea2 re-diffusion, adds real texture; cloud: model upscale instead of SesquiLSR)", ctls: [
       { key: "hires_scale", label: "Scale", kind: "slider", min: 1, max: 2, step: 0.05, unit: "×", fallback: 1.5, help: "2× samples ~4 MP: more VRAM, ~3× the time per step" },
       { key: "hires_denoise", label: "Denoise", kind: "slider", min: 0.01, max: 0.7, step: 0.01, fallback: 0.05, hint: [0.03, 0.12],
         help: "0.05 mostly sharpens the upscale; higher re-draws more skin/hair detail (Krea2 turbo models redraw quickly)" },

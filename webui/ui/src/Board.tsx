@@ -23,6 +23,7 @@ export const ACTIONS: Record<string, ActionInfo> = {
   face: { label: "Face detailer", where: "cloud", out: "IL/", tip: "Illustrious FaceDetailer in the cloud on IL/stage_N.png (run after IL + upscale); replaces it; the old one stays under ⋯ › Previous versions" },
   face_local: { label: "Face detailer", where: "local", out: "IL/", tip: "Illustrious FaceDetailer on your local ComfyUI on IL/stage_N.png (run after IL + upscale); replaces it; the old one stays under ⋯ › Previous versions" },
   hires_local: { label: "Latent upscale", where: "local", out: "hires/", tip: "SesquiLSR latent upscale of preview/stage_N.png + a low-denoise Krea2 pass on your local ComfyUI → hires/stage_N.png" },
+  hires: { label: "Latent upscale", where: "cloud", out: "hires/", tip: "The same low-denoise Krea2 pass in the cloud; no SesquiLSR there, so preview/stage_N.png is upscaled with the upscale model first → hires/stage_N.png" },
   finish_local: { label: "Finish (SeedVR)", where: "local", out: "finish/", tip: "Optional SeedVR2 upscale of the upscale result on your local ComfyUI (from the folder you're reviewing, else the ✓'d one, else hires/, else IL/) → finish/stage_N.png" },
   finish: { label: "Finish (SeedVR)", where: "cloud", out: "finish/", tip: "Optional SeedVR2 upscale of the upscale result in the cloud (from the folder you're reviewing, else the ✓'d one, else hires/, else IL/) → finish/stage_N.png" },
   animate: { label: "Animate", where: "cloud", out: "videos/", tip: "Image-to-video from the stills in the chosen folder → <folder>/videos/stage_N.mp4" },
@@ -60,7 +61,7 @@ const CUT = "cut";  // trimmed clips (video/cut_clip.py), made in the Cut phase
 const INTERP = "interp";  // where the 48 fps clips land (Animate = animate_rife, or project.py interpolate): a clip-only folder, reviewed in the Animate phase
 /** The old ④ Animate phase (24 fps clips) is gone: saved views and job links that name it open ④ Animate (the interp phase). */
 const normPhase = (v: string | null): Phase | null => (v === "animate" ? "interp" : (v as Phase | null));
-const PREVIEW_GATED = new Set(["il_cloud", "local", "face", "face_local", "hires_local", "finish", "finish_local"]);  // steps that build on an approved preview
+const PREVIEW_GATED = new Set(["il_cloud", "local", "face", "face_local", "hires", "hires_local", "finish", "finish_local"]);  // steps that build on an approved preview
 /** Which still/clip slots a phase shows for each stage row. */
 function wantSlot(phase: Phase, folder: string, f: string, kind: "still" | "clip", hidden: Set<string>, hideKind: Set<string>, clipFrom: string) {
   if (phase === "all") return !hidden.has(f) && !hideKind.has(kind);
@@ -77,7 +78,7 @@ function staleKeys(action: string, folder: string): (k: string) => boolean {
   if (action === "preview" || action === "preview_local") return () => false;  // the server clears every ✓ when the new take lands (it becomes current), not at submit: a failed render keeps them
   if (action === "local_new") return () => true;  // replaces the preview and the IL result
   if (["local", "il_cloud", "face", "face_local"].includes(action)) return still("IL", "finish");  // a finish may be made from IL/
-  if (action === "hires_local") return still("hires", "finish");
+  if (action === "hires" || action === "hires_local") return still("hires", "finish");
   if (action === "finish" || action === "finish_local") return still("finish");
   if (action === "animate" || action === "animate_rife") return (k) => k === clipKey(folder) || k === clipKey(INTERP);  // the interpolation was made from the old clip
   if (action === "interpolate") return (k) => k === clipKey(INTERP);
@@ -87,7 +88,7 @@ function staleKeys(action: string, folder: string): (k: string) => boolean {
 
 /** Moving on to a next step means you're finished with the one before it: the `done` entry to set when this action is submitted. */
 function priorKey(action: string, folder: string): string | null {
-  if (["local", "il_cloud", "hires_local"].includes(action)) return "preview";
+  if (["local", "il_cloud", "hires", "hires_local"].includes(action)) return "preview";
   if (action === "finish" || action === "finish_local") return UP_TARGETS.includes(folder) ? folder : null;
   if (action === "animate" || action === "animate_rife") return folder;
   if (action === "interpolate") return clipKey(folder);  // interpolating a clip means it is the approved one
@@ -98,7 +99,7 @@ function priorKey(action: string, folder: string): string | null {
 export const FOLDER_ACTIONS: Record<string, string[]> = {
   preview: ["preview_local", "preview"],
   IL: ["local", "il_cloud", "face_local", "face", "finish_local", "finish"],
-  hires: ["hires_local", "finish_local", "finish"],
+  hires: ["hires_local", "hires", "finish_local", "finish"],
   finish: ["finish_local", "finish"],
 };
 export const allowFor = (folder: string): Set<string> | undefined =>
@@ -124,7 +125,7 @@ export function compareFor(p: Project, f: string, id: number): Pick<LightboxItem
 /** The board phase (and result folder) an action's job is reviewed in. */
 function jobPhase(a: string, folder: string): [string, string] {
   if (a.startsWith("preview")) return ["preview", ""];
-  if (a === "hires_local") return ["upscale", "hires"];
+  if (a === "hires" || a === "hires_local") return ["upscale", "hires"];
   if (["local", "il_cloud", "face", "face_local", "local_new"].includes(a)) return ["upscale", "IL"];
   if (a.startsWith("finish")) return ["finish", ""];
   if (a === "animate") return ["interp", folder];
@@ -148,7 +149,7 @@ export const LOCAL_ACTIONS = new Set(["local", "face_local", "hires_local", "fin
 export const ROWS: { title: string; out: string; free?: string; paid?: string; hue: string }[] = [
   { title: "Preview", out: "preview/", free: "preview_local", paid: "preview", hue: "#7c9cff" },
   { title: "IL + upscale", out: "IL/", free: "local", paid: "il_cloud", hue: "#b57cff" },
-  { title: "Latent upscale", out: "hires/", free: "hires_local", hue: "#e0a33c" },
+  { title: "Latent upscale", out: "hires/", free: "hires_local", paid: "hires", hue: "#e0a33c" },
   { title: "Finish (SeedVR)", out: "finish/", free: "finish_local", paid: "finish", hue: "#3cc4a0" },
   { title: "Face detailer", out: "IL/ (replaced)", free: "face_local", paid: "face", hue: "#ff6fae" },
 ];

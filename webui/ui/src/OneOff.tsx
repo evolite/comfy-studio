@@ -19,7 +19,7 @@ function hoverStart(e: MouseEvent<HTMLElement>) {
 /** Why an action can't run yet; "" = it can. */
 function oneOffBlock(a: string, localDown: boolean, hasStill: (f: string) => boolean): string {
   if (LOCAL_ACTIONS.has(a) && localDown) return "local ComfyUI is down";
-  if (["local", "il_cloud", "hires_local", "face", "face_local"].includes(a) && !hasStill("preview")) return "make a Preview first";
+  if (["local", "il_cloud", "hires", "hires_local", "face", "face_local"].includes(a) && !hasStill("preview")) return "make a Preview first";
   if ((a === "face" || a === "face_local") && !hasStill("IL")) return "needs IL/stage_N.png — run IL + upscale first";
   if ((a === "finish" || a === "finish_local") && !hasStill("hires") && !hasStill("IL")) return "needs an upscale result (IL or hires) — run IL + upscale or the latent upscale first";
   return "";

@@ -5,7 +5,7 @@ business (runner.py), not the step's.
     preview   Krea2 base render only                                  -> preview/
     il        IL + upscale + finish on a Krea2 preview (bgswap: its IL background + composite) -> IL/
     face      IL FaceDetailer on an IL image (replaces it)             -> IL/ (rendered in _debug/face first)
-    hires     latent upscale + Krea2 re-diffusion of a preview (local) -> hires/
+    hires     latent upscale + Krea2 re-diffusion of a preview         -> hires/
     finish    SeedVR2 upscale of an upscale result (hires/ or IL/)     -> finish/
     main      the full engine, start to finish                         -> project root
     animate   i2v clip of a folder's still + its RIFE x2 (cloud or the pod) -> <folder>/videos/ (24 fps), interp/videos/ (48 fps)
@@ -113,7 +113,9 @@ def _replace_il(ctx, ok, out):
 def _hires(ctx, stage, image, target):
     """The stage's image LoRAs (registry defaults included) on the re-diffusion, scaled by `hires_lora_scale` (stage or project, default 0.5:
     enough to keep their content, less skin texture; 1 = full strength, 0 = none).
-    `hires_prompt` (stage or project) is appended to the stage's krea_scene for this pass only, e.g. "smooth flawless skin"."""
+    `hires_prompt` (stage or project) is appended to the stage's krea_scene for this pass only, e.g. "smooth flawless skin".
+    On Comfy Cloud (no SesquiLSR there) the still is upscaled with `upscale_model` (stage or project, default the templates' one)
+    before the re-diffusion instead of in latent space."""
     k = stage.get("hires_lora_scale", ctx.common.get("hires_lora_scale", 0.5))
     on = {n: v * k for n, v in image_loras.resolve(stage.get("loras")).items()}
     extra = (stage.get("hires_prompt") or ctx.common.get("hires_prompt") or "").strip()
@@ -121,7 +123,12 @@ def _hires(ctx, stage, image, target):
     g = stage_graph(preview_engine(ctx.engine), {**stage, "krea_scene": scene, "loras": {**dict.fromkeys(image_loras.IMAGE_LORAS, 0), **on}}, ctx.common)
     return graph_settings.hires_graph(g, image, stage.get("hires_scale", ctx.common.get("hires_scale")),
                                       stage.get("hires_denoise", ctx.common.get("hires_denoise")),
-                                      stage.get("hires_vae", ctx.common.get("hires_vae")))
+                                      stage.get("hires_vae", ctx.common.get("hires_vae")),
+                                      stage.get("upscale_model", ctx.common.get("upscale_model", HIRES_CLOUD_UPSCALER))
+                                      if target.name == "cloud" else None)
+
+
+HIRES_CLOUD_UPSCALER = "4x_NMKD-Siax_2d00k.pth"  # the IL templates' upscale model (public on Comfy Cloud)
 
 
 UPSCALES = ("hires", "IL")  # the results a finish can start from, in order of preference
@@ -229,8 +236,8 @@ STEPS = {s.name: s for s in [
     Step("face", "_debug/face", lambda c, s, i, t: stage_graph(face_engine, {**s, "_image": i}, c.common),
          lambda c: (face_engine.FINAL_IMAGE_NODE, face_engine.NODE_LABELS), needs="IL", suffix="face",
          needs_hint="run the IL + upscale pass first", after=_replace_il),
-    Step("hires", "hires", _hires, lambda c: ("436", {"436": "final"}), needs="preview", targets=("local",), suffix="hires",
-         engines=("full", "krea2", "bgswap"),  # SesquiLSR + Krea2 re-diffusion: Krea2 latents only
+    Step("hires", "hires", _hires, lambda c: ("436", {"436": "final"}), needs="preview", suffix="hires",
+         engines=("full", "krea2", "bgswap"),  # SesquiLSR (cloud: model upscale) + Krea2 re-diffusion: Krea2 latents only
          needs_hint="make the Krea2 base first: project.py {name} generate {stages} --preview"),
     Step("finish", "finish", lambda c, s, i, t: seedvr_graph(i, s.get("finish_resolution", c.common.get("finish_resolution")) or 1440,
                                                           t.params.get("seedvr_model"), t.params.get("seedvr_color")),
@@ -249,6 +256,6 @@ ACTION_IDS = {
     ("preview", "cloud"): ("preview", ["--preview"]), ("preview", "local"): ("preview_local", ["--preview", "--local"]),
     ("il", "cloud"): ("il_cloud", ["--il"]), ("il", "local"): ("local", ["--local"]),
     ("face", "cloud"): ("face", ["--face"]), ("face", "local"): ("face_local", ["--face", "--local"]),
-    ("hires", "local"): ("hires_local", ["--hires", "--local"]),
+    ("hires", "cloud"): ("hires", ["--hires"]), ("hires", "local"): ("hires_local", ["--hires", "--local"]),
     ("finish", "cloud"): ("finish", ["--finish"]), ("finish", "local"): ("finish_local", ["--finish", "--local"]),
 }
