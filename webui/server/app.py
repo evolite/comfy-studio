@@ -169,7 +169,7 @@ def health():
         local = True
     except Exception:  # noqa: BLE001
         local = False
-    return {"local": local, "local_server": LOCAL_SERVER, "cloud_key": config.cloud_key_present()}
+    return {"local": local, "local_server": LOCAL_SERVER, "cloud_key": config.cloud_key_present(), "runpod": bool(config.RUNPOD_API_KEY)}
 
 
 @app.post("/api/local/free")
@@ -241,7 +241,7 @@ _runpod_balance = {"t": 0.0, "v": None}
 
 @app.get("/api/runpod/balance")
 def runpod_balance(refresh: bool = False):
-    """The header chip's RunPod balance and current $/hr while the ⚙ animate target is runpod, cached 20s like /api/credits."""
+    """The header's RunPod chip: balance and current $/hr, cached 20s like /api/credits."""
     import time
     if refresh or time.time() - _runpod_balance["t"] > 20 or _runpod_balance["v"] is None:
         try:
@@ -693,7 +693,7 @@ def _pushover_from(s, user, token):
 def app_settings_info():
     """Never returns the token itself: only whether one is set, and where each value comes from."""
     s, (user, token) = config.app_settings(), config.pushover()
-    return {"animate_target": config.animate_target(), "animate_batch_size": config.animate_batch_size(),
+    return {"animate_batch_size": config.animate_batch_size(),
             "runpod_h3_unet": config.runpod_h3_unet(), "runpod_h3_choices": config.runpod_h3_choices(),
             "pushover_user": user, "pushover_token_set": bool(token),
             "pushover_from": _pushover_from(s, user, token)}
@@ -702,14 +702,6 @@ def app_settings_info():
 @app.get("/api/app-settings")
 def app_settings_get():
     return app_settings_info()
-
-
-def _apply_target(s: dict, body: dict) -> None:
-    if "animate_target" not in body:
-        return
-    if body["animate_target"] not in ("cloud", "runpod"):
-        raise P.ApiError("animate_target must be cloud or runpod")
-    s["animate_target"] = body["animate_target"]
 
 
 def _apply_batch_size(s: dict, body: dict) -> None:
@@ -745,10 +737,11 @@ def _apply_pushover(s: dict, body: dict) -> None:
 
 @app.put("/api/app-settings")
 def app_settings_put(body: dict = Body(...)):
-    """{"pushover_user": str, "pushover_token": str, "animate_target": "cloud" | "runpod", "animate_batch_size": int,
-    "runpod_h3_unet": "" (stock) | a runpod_h3_choices name}: a key absent leaves the saved value; "" clears the pushover keys."""
+    """{"pushover_user": str, "pushover_token": str, "animate_batch_size": int, "runpod_h3_unet": "" (stock) | a runpod_h3_choices
+    name}: a key absent leaves the saved value; "" clears the pushover keys. The retired `animate_target` (every action now names its
+    target) is ignored and dropped from the file."""
     s = config.app_settings()
-    _apply_target(s, body)
+    s.pop("animate_target", None)
     _apply_batch_size(s, body)
     _apply_h3_unet(s, body)
     _apply_pushover(s, body)

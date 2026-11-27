@@ -1,4 +1,4 @@
-"""The RunPod pod `animate` renders on when the ⚙ animate target is "runpod": one pod, found by NAME, created on demand on the
+"""The RunPod pod `animate --target runpod` renders on: one pod, found by NAME, created on demand on the
 network volume runpod/seed.py filled (ComfyUI + the H3 models under their Comfy Cloud names, so animate graphs run unmapped)
 and terminated, never stopped, when done. REST v2 (https://api.runpod.io/v2), key RUNPOD_API_KEY; balance() stays on GraphQL
 (v2's /account has no balance or spend).
@@ -61,7 +61,7 @@ def _api(path, body=None, method="GET"):
 
 # rp-migrate: keep-v1 start (v2 has no account balance or spend)
 def balance() -> dict:
-    """For the header chip when the animate target is runpod: the account's balance ($) and what it spends per hour right now
+    """For the header's RunPod chip: the account's balance ($) and what it spends per hour right now
     (pods + volumes). Only RunPod's GraphQL API has these."""
     req = urllib.request.Request("https://api.runpod.io/graphql", method="POST",
                                  data=json.dumps({"query": "{ myself { clientBalance currentSpendPerHr } }"}).encode(),
@@ -157,7 +157,7 @@ def _post(gpus) -> dict:
         _wake()
         return pod
     raise NoGpu(f"RunPod has none of the RUNPOD_GPUS free in {config.RUNPOD_DATACENTER} right now ({last[:200]}): try again later, "
-                f"or switch the ⚙ animate target to cloud")
+                f"or animate on Comfy Cloud instead")
 
 
 def gpu_name(pod: dict) -> str:

@@ -234,7 +234,11 @@ function RunButtons() {
             : <span key={col} />)}
         </Fragment>
       ))}
-      <span className="rtitle">Animate (48 fps)</span><span /><label><input type="checkbox" aria-label="Animate" checked={!off.has("animate_rife")} onChange={(e) => setActionHidden("animate_rife", !e.target.checked)} /></label>
+      {([["Animate (48 fps)", "animate_rife"], ["Animate on RunPod", "animate_rife_runpod"]] as const).map(([title, a]) => (
+        <Fragment key={a}>
+          <span className="rtitle">{title}</span><span /><label><input type="checkbox" aria-label={title} checked={!off.has(a)} onChange={(e) => setActionHidden(a, !e.target.checked)} /></label>
+        </Fragment>
+      ))}
     </div>
   );
 }

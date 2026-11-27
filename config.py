@@ -47,7 +47,7 @@ PUSHOVER_TOKEN = os.environ.get("PUSHOVER_TOKEN") or (_token_file.read_text().st
 DEFAULT_BEATS = os.environ.get("DEFAULT_BEATS", "audio/default.json")  # the beat file an edit uses when a project picks none (relative to DATA_DIR)
 APP_SETTINGS_FILE = DATA_DIR / "app_settings.json"  # what the web UI's ⚙ page saves (git-ignored with data/); wins over env
 
-# RunPod: `animate` can run on a pod of our own instead of Comfy Cloud (⚙ animate target; pipeline/runpod_pod.py, runpod/)
+# RunPod: `animate` can also run on a pod of our own, next to Comfy Cloud (`--target runpod`; pipeline/runpod_pod.py, runpod/)
 RUNPOD_API_KEY = os.environ.get("RUNPOD_API_KEY", "")
 RUNPOD_VOLUME_ID = os.environ.get("RUNPOD_VOLUME_ID", "")      # the network volume runpod/seed.py filled (models + ComfyUI)
 RUNPOD_DATACENTER = os.environ.get("RUNPOD_DATACENTER", "")  # where that volume lives; the pod must be there too
@@ -111,11 +111,6 @@ def app_settings() -> dict:
         return json.loads(APP_SETTINGS_FILE.read_text())
     except (OSError, ValueError):
         return {}
-
-
-def animate_target() -> str:
-    """Where `animate` renders: "cloud" (Comfy Cloud, the default) or "runpod" (our pod), the ⚙ page's switch."""
-    return app_settings().get("animate_target") or "cloud"
 
 
 def runpod_h3_unet() -> str:

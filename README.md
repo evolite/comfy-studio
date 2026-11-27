@@ -33,7 +33,7 @@ in the web UI.
 - Python 3.14, Node 20+ (for building the web UI), ffmpeg
 - A local ComfyUI and/or a Comfy Cloud API key (or a runpod api key). The local target checks the server's `/object_info` before running and
   names any missing node or model.
-- Optional: a RunPod account and network volume for the RunPod animate target (`runpod/`)
+- Optional: a RunPod account and network volume to animate on your own pod as well (`runpod/`)
 
 ## Setup
 ```sh

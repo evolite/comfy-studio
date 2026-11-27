@@ -5,9 +5,6 @@ import { api, Costs, Credits, Health, Job, LoraLibrary, Project, Registry, Runpo
 export const useRegistry = () => useQuery({ queryKey: ["registry"], queryFn: () => api<Registry>("/registry"), staleTime: Infinity });
 export const useLoras = () => useQuery({ queryKey: ["loras"], queryFn: () => api<LoraLibrary>("/loras"), staleTime: 30000 });
 export const useVoices = () => useQuery({ queryKey: ["voices"], queryFn: () => api<VoiceLibrary>("/voices"), staleTime: 30000 });
-/** The ⚙ animate target: which paid lane the header's money chip shows (Comfy credits or the RunPod balance). */
-export const useAnimateTarget = () =>
-  useQuery({ queryKey: ["app-settings"], queryFn: () => api<{ animate_target: "cloud" | "runpod" }>("/app-settings") }).data?.animate_target ?? "cloud";
 export const useRunpodBalance = (on: boolean) =>
   useQuery({ queryKey: ["runpod-balance"], queryFn: () => api<RunpodBalance>("/runpod/balance"), enabled: on, refetchInterval: 60000, staleTime: 20000 });
 export const useCredits = () => useQuery({ queryKey: ["credits"], queryFn: () => api<Credits>("/credits"), refetchInterval: 60000, staleTime: 20000 });

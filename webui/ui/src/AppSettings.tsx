@@ -3,7 +3,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { Icon } from "./icons";
 
-type AppSettings = { animate_target: "cloud" | "runpod"; animate_batch_size: number; runpod_h3_unet: string; runpod_h3_choices: string[]; pushover_user: string; pushover_token_set: boolean; pushover_from: "settings" | ".env" | null };
+type AppSettings = { animate_batch_size: number; runpod_h3_unet: string; runpod_h3_choices: string[]; pushover_user: string; pushover_token_set: boolean; pushover_from: "settings" | ".env" | null };
 type Pod = { up: boolean; id?: string; state?: string; ready?: boolean; uptime?: number | null; cost_per_hr?: number | null; gpu?: string; error?: string };
 
 const hm = (sec: number) => `${Math.floor(sec / 3600)}h ${String(Math.floor(sec / 60) % 60).padStart(2, "0")}m`;
@@ -25,11 +25,11 @@ function podLine(p: Pod | undefined) {
   return `pod ${p.id} ${ready}${upFor}${cost} · ${p.gpu}`;
 }
 
-/** Where `animate` renders, and the RunPod pod's line: up/down, uptime, $/hr, "Stop pod now" (pipeline/runpod_pod.py). */
-function AnimateTarget({ target, batchSize, h3, h3Choices, onSaved }: { readonly target: AppSettings["animate_target"]; readonly batchSize: number; readonly h3: string; readonly h3Choices: string[]; readonly onSaved: () => void }) {
+/** The RunPod pod's line (up/down, uptime, $/hr, "Stop pod now"; pipeline/runpod_pod.py), its H3 model and the batch size.
+ *  Where a clip renders is picked per Animate click (Comfy Cloud or RunPod), not here. */
+function RunpodSettings({ batchSize, h3, h3Choices, onSaved }: { readonly batchSize: number; readonly h3: string; readonly h3Choices: string[]; readonly onSaved: () => void }) {
   const pod = useQuery({ queryKey: ["runpod"], queryFn: () => api<Pod>("/runpod"), refetchInterval: 15000 });
   const [msg, setMsg] = useState("");
-  const set = (t: AppSettings["animate_target"]) => api("/app-settings", "PUT", { animate_target: t }).then(onSaved, (e: Error) => setMsg(`✗ ${e.message}`));
   const stop = () => {
     if (!confirm("Terminate the RunPod pod now? Animate jobs on it are cancelled.")) return;
     setMsg("stopping…");
@@ -39,13 +39,9 @@ function AnimateTarget({ target, batchSize, h3, h3Choices, onSaved }: { readonly
   const line = podLine(pod.data);
   return (
     <section className="panel">
-      <h3>Animate target <Hint>Where MiniMax H3 clips render. RunPod starts our pod on demand (a few minutes the first time), bills per hour
-        while it is up, and the pod deletes itself after it has been idle a while; Comfy Cloud spends credits per clip.</Hint></h3>
-      <div className="row">
-        {(["cloud", "runpod"] as const).map((t) => (
-          <button key={t} className={`btn ${target === t ? "primary" : ""}`} onClick={() => target !== t && set(t)}>{t === "cloud" ? "Comfy Cloud" : "RunPod"}</button>
-        ))}
-      </div>
+      <h3>RunPod <Hint>Animate on RunPod (MiniMax H3) starts our pod on demand (a few minutes the first time), bills per hour
+        while it is up, and the pod deletes itself after it has been idle a while; Animate on Comfy Cloud spends credits per clip.
+        Each Animate button names its target.</Hint></h3>
       <div className="row podline">
         <span className="dim">{line}</span>
         {pod.data?.id && <button className="btn danger" onClick={stop}>Stop pod now</button>}
@@ -125,7 +121,7 @@ function Pushover({ s, onSaved }: { readonly s: AppSettings; readonly onSaved: (
   );
 }
 
-/** ⚙ header button: the app-wide settings popover (animate target + RunPod line, Pushover). A project's own settings live in its Settings tab. */
+/** ⚙ header button: the app-wide settings popover (RunPod line, Pushover). A project's own settings live in its Settings tab. */
 export default function SettingsButton() {
   const [open, setOpen] = useState(false);
   const qc = useQueryClient();
@@ -143,14 +139,14 @@ export default function SettingsButton() {
   };
   return (
     <span className="settingswrap menuwrap">
-      <button className={`qbtn ${open ? "on" : ""}`} title="settings: animate target, RunPod, Pushover notifications" onClick={() => setOpen(!open)}>
+      <button className={`qbtn ${open ? "on" : ""}`} title="settings: RunPod, Pushover notifications" onClick={() => setOpen(!open)}>
         <Icon n="sliders" size={16} />
       </button>
       {open && (
         <div className="menu settingspanel">
           {!s ? <div className="dim pad">loading…</div> : (
             <>
-              <AnimateTarget target={s.animate_target} batchSize={s.animate_batch_size} h3={s.runpod_h3_unet} h3Choices={s.runpod_h3_choices} onSaved={() => saved()} />
+              <RunpodSettings batchSize={s.animate_batch_size} h3={s.runpod_h3_unet} h3Choices={s.runpod_h3_choices} onSaved={() => saved()} />
               <Pushover s={s} onSaved={saved} />
             </>
           )}

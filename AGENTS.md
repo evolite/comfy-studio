@@ -89,10 +89,11 @@ don't write shots or space.json and don't run it; backgrounds are written straig
 - **i2v model** = `video_engine` (project, a stage may override): `minimax` (MiniMax H3, default) or `ltx` (LTX 2.3 /
   Sulphur 2 checkpoint, uploaded to the cloud). Each has its own template, frame grid and LoRAs (`VIDEO_ENGINES` in
   `video/animate_pipeline.py`; adding a model = a template + one entry there + `lora_registry.VIDEO_ENGINES`).
-- **Animate target** (⚙ page switch, default `cloud`; `--target`): Comfy Cloud, or your RunPod pod (H3 only), which `animate`
-  starts on demand and which **bills per hour while up** and deletes itself after `RUNPOD_IDLE_MINUTES` idle. Pod settings:
-  `RUNPOD_*` in `config.py`. "Start batch" (runpod target only) queues Animate clicks server-side until the ⚙ batch size is
-  reached, so a batch shares one pod start (`held` jobs in the job store, `Manager.add_to_batch`).
+- **Animate targets** (`--target`, default `cloud`): Comfy Cloud, or your RunPod pod (H3 only), which `animate` starts on
+  demand and which **bills per hour while up** and deletes itself after `RUNPOD_IDLE_MINUTES` idle. Pod settings: `RUNPOD_*` in
+  `config.py`. The web UI offers both side by side (one action per target, `jobs.ANIMATE`; lanes local/cloud/runpod run
+  concurrently); the header shows the Comfy credits and the RunPod menu together. "Batch" queues RunPod Animate clicks
+  server-side until the ⚙ batch size is reached, so a batch shares one pod start (`held` jobs, `Manager.add_to_batch`).
 - **Every render goes one way**: `pipeline/runner.py` runs a step (`pipeline/steps.py`: preview … finish, animate) on a target
   (`pipeline/targets/`: cloud, local, runpod = the pod as a ComfyUI URL). An edit to a stage still waiting in a local/pod queue is
   picked up: the runner swaps its graph after each finished stage.
