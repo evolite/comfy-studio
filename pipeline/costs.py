@@ -1,8 +1,10 @@
 """What each stage cost: every finished or failed cloud/pod job is a line in data/logs/costs.jsonl
 ({t, project, stage, step, target, job}), written by the runner. Comfy Cloud prices come from its billing events
 (`GET /api/billing/events`: credits_used per job id), cached in data/logs/cloud_billing.json; events land a few seconds
-after the job, so a job without one yet counts as `pending`. RunPod jobs are logged but not priced yet (a session's cost
-will be split evenly over what it rendered). Local runs are free and not logged.
+after the job, so a job without one yet counts as `pending`. A RunPod pod session (runpod_pod's start records: rented at `t`,
+last seen up at `seen`, `cost_per_hr`) costs its whole uptime -- boot and idle tail included, as RunPod bills it -- split
+evenly over every pod job logged in it, across projects; while the pod may still be up its jobs count as `pending` (the
+share shrinks as more clips land). Local runs are free and not logged.
 """
 import json
 import sys
@@ -17,12 +19,15 @@ BILLING = config.LOGS_DIR / "cloud_billing.json"
 CREDITS_PER_USD = 211  # Comfy Cloud top-up rate
 SYNC_EVERY = 30  # seconds between billing-event fetches while some job has no price yet
 UNBILLED_AFTER = 86400  # a job with no billing event after a day wasn't charged (e.g. it failed before running)
-PRICED = ("cloud",)
+PAID = ("cloud", "runpod")
+POD_STARTS = config.LOGS_DIR / "runpod_starts.json"  # = runpod_pod.STARTS
+POD_GRACE = 600  # a pod job may land a little after status() last saw the pod up
+POD_LIVE = 900  # the newest session seen this recently may still be running
 
 
 def record(project: str, stage, step: str, target: str, job: str | None) -> None:
     """Log one job that ran on a paid target (the runner calls this for each finished or failed stage)."""
-    if target not in ("cloud", "runpod"):
+    if target not in PAID:
         return
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     with LEDGER.open("a") as f:
@@ -80,20 +85,51 @@ def _prices(rows: list) -> dict:
     return b["credits"]
 
 
+def _pod_shares() -> dict:
+    """{(t, project, stage, job): (usd, live)} for every logged pod job: its session's cost / the session's job count."""
+    try:
+        sessions = [r for r in json.loads(POD_STARTS.read_text()) if r.get("cost_per_hr") and r.get("seen")]
+    except (OSError, ValueError):
+        return {}
+    rows = [r for r in _entries() if r["target"] == "runpod"]
+    shares = {}
+    for i, ses in enumerate(sessions):
+        end = min(ses["seen"] + POD_GRACE, sessions[i + 1]["t"]) if i + 1 < len(sessions) else ses["seen"] + POD_GRACE
+        jobs = [r for r in rows if ses["t"] <= r["t"] <= end]
+        live = i == len(sessions) - 1 and time.time() - ses["seen"] < POD_LIVE
+        for r in jobs:
+            shares[_key(r)] = ((ses["seen"] - ses["t"]) * ses["cost_per_hr"] / 3600 / len(jobs), live)
+    return shares
+
+
+def _key(r: dict) -> tuple:
+    return r["t"], r["project"], r["stage"], r.get("job")
+
+
+def _usd(r: dict, credits: dict, shares: dict):
+    """A job's price in dollars, or None while it isn't known yet."""
+    if r["target"] == "runpod":
+        usd, live = shares.get(_key(r), (0, False))
+        return None if live else usd
+    c = credits.get(r.get("job"), 0 if r["t"] < time.time() - UNBILLED_AFTER else None)
+    return None if c is None else c / CREDITS_PER_USD
+
+
 def summary(project: str) -> dict:
-    """{"usd": total, "pending": jobs without a price yet, "stages": {id: {"usd", "steps": {step: usd}, "jobs", "pending"}}}."""
-    rows = [r for r in _entries(project) if r["target"] in PRICED]
+    """{"usd": total, "pending": jobs without a final price yet, "stages": {id: {"usd", "steps": {step: usd}, "jobs", "pending"}}}.
+    A pending pod job's running share is already in `usd`."""
+    rows = [r for r in _entries(project) if r["target"] in PAID]
     credits = _prices(rows)
+    shares = _pod_shares() if any(r["target"] == "runpod" for r in rows) else {}
     out = {"usd": 0.0, "pending": 0, "stages": {}}
     for r in rows:
         s = out["stages"].setdefault(r["stage"], {"usd": 0.0, "steps": {}, "jobs": 0, "pending": 0})
         s["jobs"] += 1
-        c = credits.get(r.get("job"), 0 if r["t"] < time.time() - UNBILLED_AFTER else None)
-        if c is None:
+        usd = _usd(r, credits, shares)
+        if usd is None:
             s["pending"] += 1
             out["pending"] += 1
-            continue
-        usd = c / CREDITS_PER_USD
+            usd = shares.get(_key(r), (0,))[0]  # a live pod's running share
         s["usd"] += usd
         s["steps"][r["step"]] = s["steps"].get(r["step"], 0) + usd
         out["usd"] += usd

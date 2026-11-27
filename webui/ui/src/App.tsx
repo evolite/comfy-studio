@@ -210,7 +210,7 @@ function ProjectSwitcher({ current, tab }: { readonly current: string; readonly 
   );
 }
 
-/** What this project's Comfy Cloud jobs have cost so far (every render, re-roll and failure included); hover = per step. */
+/** What this project's paid jobs have cost so far (Comfy Cloud + RunPod; every render, re-roll and failure included); hover = per step. */
 function CostChip({ project }: { readonly project: string }) {
   const c = useCosts(project).data;
   if (!c || (c.usd === 0 && c.pending === 0)) return null;
@@ -218,7 +218,7 @@ function CostChip({ project }: { readonly project: string }) {
   for (const s of Object.values(c.stages)) for (const [k, v] of Object.entries(s.steps)) steps[k] = (steps[k] ?? 0) + v;
   const jobs = Object.values(c.stages).reduce((n, s) => n + s.jobs, 0);
   return (
-    <span className="costchip" title={`Comfy Cloud spend on this project: ${jobs} jobs\n${stepsLine(steps)}${c.pending ? `\n${c.pending} just finished, price not in yet` : ""}`}>
+    <span className="costchip" title={`spend on this project (Comfy Cloud + RunPod): ${jobs} jobs\n${stepsLine(steps)}${c.pending ? `\n${c.pending} not final yet (cloud price on its way, or the pod is still up)` : ""}`}>
       {usd(c.usd)}{c.pending > 0 && "…"}
     </span>
   );

@@ -276,7 +276,7 @@ function Chip({ it, i, dragging, clip, thumb, canSwitch, audible, muted, cost, o
       </div>
       <div className="chip-bar">
         <b>#{it.id}</b>
-        {cost && cost.jobs > 0 && <span className="chip-cost" title={`stage #${it.id} on Comfy Cloud: ${cost.jobs} jobs (re-rolls included)\n${stepsLine(cost.steps)}`}>{usd(cost.usd)}{cost.pending > 0 && "…"}</span>}
+        {cost && cost.jobs > 0 && <span className="chip-cost" title={`stage #${it.id}: ${cost.jobs} paid jobs (re-rolls included; a RunPod clip = its session ÷ the clips in it)\n${stepsLine(cost.steps)}`}>{usd(cost.usd)}{cost.pending > 0 && "…"}</span>}
         {canSwitch
           ? <button className="chip-t" title={clip ? "cut as its clip — click to show its still" : "shown as its still — click to cut its clip"} onClick={stop(onSwitch)}>{icon}</button>
           : <span className="chip-kind">{icon}</span>}
@@ -617,7 +617,7 @@ export default function Compose({ name }: { readonly name: string }) {
 
       <section className="card cmp-card">
         <div className="cmp-head"><h3>Timeline</h3>
-          <span className="dim">{plural(items.length, "shot")}{mixCount}{pickedCost > 0 && <span title="Comfy Cloud spend on the stages in this edit (each stage once)"> · {usd(pickedCost)}</span>} · drag to reorder</span>
+          <span className="dim">{plural(items.length, "shot")}{mixCount}{pickedCost > 0 && <span title="spend on the stages in this edit, each stage once (Comfy Cloud + RunPod)"> · {usd(pickedCost)}</span>} · drag to reorder</span>
           <span className="spacer" />
           <button className="btn sm" title="back to every stage in stage order" onClick={() => commit(null)}>Reset order</button>
         </div>

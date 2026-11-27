@@ -21,7 +21,7 @@ config.py      every path/URL/machine setting; library_file / library_merged / s
 pipeline/      image steps: steps.py (preview, il, face, hires, finish, main) run on a target (targets/cloud.py, targets/local.py,
                same interface) through runner.py; engines generate*.py + templates/; graph_settings.py (settings keys);
                takes.py (preview takes); civitai_meta.py (Civitai-ready copies); lora_registry.py, voice_registry.py;
-               costs.py (per-stage cloud spend from Comfy's billing events)
+               costs.py (per-stage spend: Comfy billing events, RunPod sessions split evenly)
 video/         animate_pipeline.py (i2v graphs), interpolate.py (RIFE nodes), make_edit.py (edit), templates/
 runpod/        the RunPod animate pod's volume (seed.py fills it from the manifest), preflight (check.py), start command
                (watchdog.sh); lifecycle in pipeline/runpod_pod.py
