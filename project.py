@@ -41,11 +41,8 @@ Top-level `video_megapixels` (i2v clip size; template default 0.4 = 512x768 at 2
                                                      every clip is also interpolated x2 (RIFE, 48 fps) in the same job -> interp/videos/
                                                      --target: Comfy Cloud or our RunPod pod (started on demand, bills per hour
                                                      while up, deletes itself when idle; pipeline/runpod_pod.py); default = cloud
-  python3 project.py <name> edit [folder] [animate|stills] [N...] [make_edit.py args]   beat-synced edit (free)
-                                                     folder as for animate; `animate` = cut that folder's clips (errors if none),
-                                                     `stills` = its stage_N.png; N... = only those stages, in that order;
-                                                     mix: `animate ... --as-still 2 5 [--stills-from <dir>]` shows those stages' stills
-                                                     edits land in <folder>/edits/ (a folder edit: <name>_<folder>.mp4)
+  python3 project.py <name> edit [--plan] [--spec FILE] [--out-name NAME]   the edit (free): the saved spec (project.json
+                                                     "edit", the web UI's Compose page) -> <project>/edits/; --plan = its timing as JSON
   python3 project.py <name> status
   python3 project.py <name> show [N...]             JSON of everything about those stages (no N: all): the stage, its outputs per
                                                      folder, preview takes, past runs' _debug graph.json paths;
@@ -469,22 +466,10 @@ def cmd_animate(a):
 
 
 def cmd_edit(a):
+    """The project's edit from its saved spec (project.json "edit", written by the web UI's Compose page): video/make_edit.py."""
     d, _ = project(a.name)
     extra = [x for i, x in enumerate(a.extra) if not (i == 0 and x == "--")]
-    n = next((i for i, x in enumerate(extra) if x.startswith("-")), len(extra))
-    words, flags = extra[:n], extra[n:]
-    mode = next((w for w in words if w in ("animate", "stills")), None)
-    folder, stages = folder_and_stages(d, [w for w in words if w != mode])
-    if mode == "animate" and not any((folder / "videos").glob("stage_*.mp4")):
-        sys.exit(f"no clips in {folder.name}/videos -- run: project.py {a.name} animate {'' if folder == d else folder.name}")
-    cmd = [sys.executable, str(ROOT / "video" / "make_edit.py"), str(folder)]
-    if mode == "stills":
-        cmd.append("--stills")
-    if stages:
-        cmd += ["--order", *map(str, stages)]
-    if folder != d and "--out-name" not in flags:
-        cmd += ["--out-name", f"{a.name}_{folder.name}.mp4"]  # lands in <folder>/edits/
-    sys.exit(subprocess.call(cmd + flags))
+    sys.exit(subprocess.call([sys.executable, str(ROOT / "video" / "make_edit.py"), str(d), *extra]))
 
 
 def cmd_status(a):

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, Costs, Credits, Health, Job, LoraLibrary, Project, Registry, RunpodBalance, VoiceLibrary } from "./api";
+import { api, Costs, Credits, EditPlan, EditSpec, Health, Job, LoraLibrary, Project, Registry, RunpodBalance, VoiceLibrary } from "./api";
 
 export const useRegistry = () => useQuery({ queryKey: ["registry"], queryFn: () => api<Registry>("/registry"), staleTime: Infinity });
 export const useLoras = () => useQuery({ queryKey: ["loras"], queryFn: () => api<LoraLibrary>("/loras"), staleTime: 30000 });
@@ -15,6 +15,18 @@ const FALLBACK = 30000;
 /** A project: refreshed by the server's live updates whenever one of its files changes (useLiveUpdates). */
 export function useProject(name: string) {
   return useQuery({ queryKey: ["project", name], queryFn: () => api<Project>(`/projects/${name}`), refetchInterval: FALLBACK });
+}
+
+/** The project's edit spec (project.json "edit", defaults filled in). */
+export function useEdit(name: string) {
+  return useQuery({ queryKey: ["edit", name], queryFn: () => api<EditSpec>(`/projects/${name}/edit`) });
+}
+
+/** The timing a spec would get (make_edit.plan_edit, free): planned on the server, so the page shows what a render does. */
+export function useEditPlan(name: string, spec: EditSpec | undefined, files: string) {
+  const key = spec ? JSON.stringify(spec) : "";
+  return useQuery({ queryKey: ["edit-plan", name, key, files], queryFn: () => api<EditPlan>(`/projects/${name}/edit/plan`, "POST", spec),
+    enabled: !!spec, placeholderData: (prev) => prev, retry: false });
 }
 
 /** What the project's cloud jobs cost (refreshed with the project's files; a just-finished job's price lands a few seconds later). */

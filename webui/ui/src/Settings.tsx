@@ -5,7 +5,6 @@ import { useProject, useRegistry, useVoices } from "./hooks";
 import { SampleButton } from "./Voices";
 import { ROWS } from "./Board";
 import { BOARD_COLS, CLIP_VOLUME_DEFAULT, setActionHidden, setBoardCols, setClipVolume, useBoardCols, useClipVolume, useHiddenActions } from "./runPrefs";
-import MusicPicker, { FitTable } from "./Music";
 import { Field } from "./controls";
 import { Icon } from "./icons";
 import { Ctl, Lora, resolution, SCHEMA_KEYS, SECTIONS, Val } from "./settingsSchema";
@@ -14,7 +13,7 @@ type Settings = Record<string, Val | Lora>;
 type Status = { s: "idle" | "saving" | "saved" | "error"; msg?: string };
 
 const VIDEO_SIZES: [string, string][] = [["0.4", "0.4 MP ≈ 544×800"], ["0.6", "0.6 MP ≈ 640×960"], ["0.8", "0.8 MP ≈ 736×1088"], ["1.5", "1.5 MP ≈ 1000×1504"]];
-const EXTRA_SECTIONS = [["animate", "Animate"], ["music", "Music"], ["runs", "Run buttons"], ["ui", "UI"], ["advanced", "Advanced"]];
+const EXTRA_SECTIONS = [["animate", "Animate"], ["runs", "Run buttons"], ["ui", "UI"], ["advanced", "Advanced"]];
 
 function saveLabel(status: Status): string {
   if (status.s === "error") return `error: ${status.msg}`;
@@ -182,12 +181,6 @@ export default function Settings({ name }: { readonly name: string }) {
               {vmp !== "" && !VIDEO_SIZES.some(([mp]) => mp === vmp) && <button className="on">{vmp} MP (custom)</button>}
             </div>
           </div>
-        </section>
-
-        <section id="s-music" className="card hubcard musiccard">
-          <div className="hubtitle"><h3>Music</h3><span className="dim">the track the edit is cut to; clip durations come from its beats</span></div>
-          <MusicPicker name={name} full />
-          <FitTable name={name} />
         </section>
 
         <section id="s-runs" className="card hubcard">

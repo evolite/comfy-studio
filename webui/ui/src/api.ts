@@ -12,9 +12,22 @@ export type Stage = {
 export type Take = { id: string; mtime: number; current: boolean; source: "run" | "external" | "legacy"; delta: string };
 export type FolderState = { stills: Record<string, number>; clips: Record<string, number>; takes?: Record<string, Take[]>; stale?: number[]; stale_clips?: number[] };
 export type Project = {
-  name: string; config: { engine: string; oneoff?: boolean; seed?: number; video_megapixels?: number; video_engine?: string; voice?: string; voices?: Record<string, string>; music?: { beat_times_file?: string; audio?: string }; settings: Record<string, unknown>; stages: Stage[] };
+  name: string; config: { engine: string; oneoff?: boolean; seed?: number; video_megapixels?: number; video_engine?: string; voice?: string; voices?: Record<string, string>; edit?: EditSpec; settings: Record<string, unknown>; stages: Stage[] };
   folders: Record<string, FolderState>; edits: { name: string; mtime: number; size: number; folder: string }[];
 };
+/** A project's edit (project.json "edit"; video/make_edit.py's docstring has the keys). The server fills in every default. */
+export type EditEntry = { stage: number; as: "clip" | "still"; mute?: boolean; beats?: number };
+export type EditMusic = { beats: string; track: string | null; start?: number | null; in_at: number; volume: number; duck: number; ambient: boolean };
+export type EditSpec = {
+  timeline: EditEntry[]; source: { clips: string; stills: string }; music: EditMusic | null; sync: boolean;
+  transition: { type: string; seconds: number }; clip_volume: number; fade_in: number; fade_out: number; still_seconds: number; zoom: number | null;
+  polaroid: { on: boolean; collage: number[]; size: number | null; beats: number; sounds: boolean; sound_volume: number };
+};
+/** The edit's timing (make_edit.plan_edit): `snap` = how a synced clip met its beat (retimed, cut on a beat, or slowed to one). */
+export type PlanEntry = { i: number; stage: number; as: "clip" | "still"; file: string; at: number; length: number; src_len: number; stretch: number;
+  snap: "beat" | "cut" | "slow" | null; music: boolean; mute: boolean };
+export type EditPlan = { fps: number; total: number; sync: boolean; overlap: number; beats: number[]; entries: PlanEntry[];
+  music: { at: number; in_at: number; song_start: number; track: string } | null; collage: { cards: number; length: number } | null };
 /** What a project's paid jobs cost (pipeline/costs.py): per stage, its total and per step; `pending` = jobs not priced yet. */
 export type StageCost = { usd: number; steps: Record<string, number>; jobs: number; pending: number };
 export type Costs = { usd: number; pending: number; stages: Record<string, StageCost> };

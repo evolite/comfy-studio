@@ -1,9 +1,11 @@
+import json
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
+import config
 import make_edit as mt
 
 
@@ -12,21 +14,6 @@ def test_frame_counts_come_from_cumulative_boundaries():
     counts = mt.durations_to_frame_counts(durations)
     assert all(c >= 1 for c in counts)
     assert sum(counts) == round(sum(durations) * mt.FPS)  # no drift from per-cut rounding
-
-
-def test_beat_cut_durations_span_real_beats_and_hold_the_last_cut():
-    beats = [i * 0.5 for i in range(40)]
-    punch, durations = mt.beat_cut_durations(beats, 4.0, 3, 2, 2.0)
-    assert punch == 4.0
-    assert durations == pytest.approx([1.0, 1.0, 2.0])
-
-
-def test_plan_cuts_groups_cuts_per_stage_appearance():
-    clips = [Path("stage_1.mp4"), Path("stage_2.mp4"), Path("stage_3.mp4")]
-    cuts = mt.plan_cuts(clips, 2.0, [1.0, 1.0, 1.0], [2, 1])
-    assert cuts[0].lead_in and cuts[0].clip == clips[0]
-    assert [c.seg for c in cuts[1:]] == [1, 1, 2]
-    assert cuts[2].offset == pytest.approx(cuts[1].frames / mt.FPS)  # sub-cuts play on through the same clip
 
 
 def test_stage_sources_mix_clips_and_stills_from_another_folder(tmp_path):
@@ -39,49 +26,111 @@ def test_stage_sources_mix_clips_and_stills_from_another_folder(tmp_path):
     (stills / "stage_4.png").touch()
     got = mt.stage_sources(clips, as_still=[2, 4], stills_dir=stills)
     assert got == [clips / "videos/stage_1.mp4", stills / "stage_2.png", clips / "videos/stage_3.mp4", stills / "stage_4.png"]
-    assert mt.stage_sources(clips, order=[4, 1, 4], as_still=[4], stills_dir=stills) == \
-        [stills / "stage_4.png", clips / "videos/stage_1.mp4", stills / "stage_4.png"]
     with pytest.raises(FileNotFoundError, match=r"\[4\]"):
         mt.stage_sources(clips, order=[1, 4], as_still=[2], stills_dir=stills)  # 4 has no clip
-    assert mt.stage_sources(stills) == [stills / f"stage_{n}.png" for n in (1, 2, 3, 4)]  # no clips: plain stills
+
+
+def _project(tmp_path, lengths, beat=0.5, start=1.0):
+    """A project with interp clips of these lengths (empty files: their durations are patched in), a still per stage in hires/,
+    and a beat file with a beat every `beat` s."""
+    d = tmp_path / "proj"
+    (d / "interp" / "videos").mkdir(parents=True)
+    (d / "hires").mkdir()
+    for n in range(1, len(lengths) + 1):
+        (d / "interp" / "videos" / f"stage_{n}.mp4").touch()
+        (d / "hires" / f"stage_{n}.png").touch()
+    (d / "project.json").write_text(json.dumps({"engine": "krea2", "stages": [{"id": n} for n in range(1, len(lengths) + 1)]}))
+    config.AUDIO_DIR.mkdir(parents=True, exist_ok=True)
+    (config.AUDIO_DIR / "t.json").write_text(json.dumps({"start_time": start, "beats": [k * beat for k in range(400)]}))
+    (config.AUDIO_DIR / "t.mp3").touch()
+    return d, {d / "interp" / "videos" / f"stage_{n}.mp4": s for n, s in enumerate(lengths, 1)}
+
+
+@pytest.fixture
+def fake_media(monkeypatch):
+    def install(durations):
+        monkeypatch.setattr(mt, "clip_duration", lambda p: durations[Path(p)])
+        monkeypatch.setattr(mt, "edit_fps", lambda files: 30)
+    return install
+
+
+def test_synced_clips_play_whole_and_end_on_beats(tmp_path, fake_media):
+    d, dur = _project(tmp_path, [2.0, 4.1, 3.0])
+    fake_media(dur)
+    spec = {"timeline": [{"stage": 1}, {"stage": 2}, {"stage": 3}], "music": {"beats": "audio/t.json", "in_at": 1}, "sync": True}
+    plan = mt.plan_edit(d, spec)
+    e = plan.entries
+    assert e[0]["at"] == 0 and e[0]["length"] == pytest.approx(2.0) and e[0]["snap"] is None  # before the music: its own length
+    assert plan.music["at"] == pytest.approx(2.0)                                            # the song comes in on entry 1
+    assert e[1]["length"] == pytest.approx(4.0) and e[1]["stretch"] == pytest.approx(4.0 / 4.1, abs=1e-3) and e[1]["snap"] == "beat"
+    assert e[2]["at"] == pytest.approx(6.0) and e[2]["length"] == pytest.approx(3.0)
+    assert plan.total_frames == 9 * 30
+
+
+def test_a_clip_too_far_off_the_beat_is_cut_on_one(tmp_path, fake_media):
+    d, dur = _project(tmp_path, [3.0, 2.0], beat=2.0, start=0.0)
+    fake_media(dur)
+    plan = mt.plan_edit(d, {"timeline": [{"stage": 1}, {"stage": 2}], "music": {"beats": "audio/t.json", "in_at": 0}})
+    first = plan.entries[0]
+    assert first["snap"] == "cut" and first["length"] == pytest.approx(2.0) and first["stretch"] == 1  # 3 s -> 2 s, never frozen
+
+
+def test_a_synced_still_holds_its_beats(tmp_path, fake_media):
+    d, dur = _project(tmp_path, [2.0, 2.0])
+    fake_media(dur)
+    plan = mt.plan_edit(d, {"timeline": [{"stage": 1}, {"stage": 2, "as": "still", "beats": 6}], "music": {"beats": "audio/t.json"}})
+    assert plan.entries[1]["as"] == "still" and plan.entries[1]["length"] == pytest.approx(3.0)
+
+
+def test_unsynced_entries_overlap_by_the_transition(tmp_path, fake_media):
+    d, dur = _project(tmp_path, [2.0, 3.0])
+    fake_media(dur)
+    plan = mt.plan_edit(d, {"timeline": [{"stage": 1}, {"stage": 2}], "transition": {"type": "fade", "seconds": 0.5}})
+    assert plan.overlap == 15 and plan.total_frames == 60 + 90 - 15 and plan.entries[1]["at"] == pytest.approx(1.5)
+    assert mt.plan_edit(d, {"timeline": [{"stage": 1}, {"stage": 2}], "transition": {"type": "cut"}}).overlap == 0
+
+
+def test_a_trimmed_stage_plays_its_cut_and_a_missing_clip_is_named(tmp_path, fake_media):
+    d, dur = _project(tmp_path, [2.0, 2.0])
+    cut = d / "cut" / "videos" / "stage_2.mp4"
+    cut.parent.mkdir(parents=True)
+    cut.touch()
+    fake_media({**dur, cut: 1.5})
+    plan = mt.plan_edit(d, {"timeline": [{"stage": 1}, {"stage": 2}]})
+    assert plan.entries[1]["file"] == "cut/videos/stage_2.mp4" and plan.entries[1]["src_len"] == 1.5
+    (d / "interp" / "videos" / "stage_1.mp4").unlink()
+    with pytest.raises(FileNotFoundError, match="stage 1 has no clip in interp"):
+        mt.plan_edit(d, {"timeline": [{"stage": 1}]})
+
+
+def _clip(p, seconds, tone):
+    args = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=red:s=64x96:d={seconds}:r=24"]
+    args += ["-f", "lavfi", "-i", f"sine=d={seconds}", "-shortest"] if tone else []
+    subprocess.run([*args, "-pix_fmt", "yuv420p", str(p)], check=True)
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
-def test_voice_segments_place_each_clip_once_and_honour_mutes(tmp_path):
-    def make(name, audio):
-        p = tmp_path / name
-        args = ["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=black:s=64x64:d=3:r=24"]
-        args += ["-f", "lavfi", "-i", "sine=d=3", "-shortest"] if audio else []
-        subprocess.run([*args, "-pix_fmt", "yuv420p", str(p)], check=True)
-        return p
-    silent, talky, talky2 = make("stage_1.mp4", False), make("stage_2.mp4", True), make("stage_3.mp4", True)
-    mt.TRIMS.clear()
-    cuts = mt.plan_cuts([silent, talky, talky2], 2.0, [1.0, 1.0, 1.0], [2, 1])
+def test_voice_segments_follow_each_entry_and_its_mute(tmp_path):
+    silent, talky = tmp_path / "stage_1.mp4", tmp_path / "stage_2.mp4"
+    _clip(silent, 2, False)
+    _clip(talky, 2, True)
+    cuts = [mt.Cut(silent, 60, stage=1), mt.Cut(talky, 66, stretch=1.1, stage=2), mt.Cut(talky, 60, stage=2, mute=True)]
     segs = mt.voice_segments(cuts)
-    assert [s[0] for s in segs] == [talky, talky2]            # the silent lead-in clip is skipped
-    start, length = segs[0][1], segs[0][2]
-    assert start == pytest.approx(cuts[0].frames / mt.FPS)     # plays at its stage's start...
-    assert length == pytest.approx((cuts[1].frames + cuts[2].frames) / mt.FPS)  # ...once, across both sub-cuts
-    assert [s[0] for s in mt.voice_segments(cuts, muted={2})] == [talky2]
+    assert [s[0] for s in segs] == [talky] and segs[0][1] == pytest.approx(2.0)  # starts where its entry does
+    assert segs[0][5] == pytest.approx(1 / 1.1)                                    # retimed with its picture
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="needs ffmpeg")
 @pytest.mark.parametrize("transition", ["fade", "cut"])
-def test_no_music_edit_plays_every_stage_in_full_through_transitions(tmp_path, transition):
-    run = tmp_path / "run"
-    (run / "videos").mkdir(parents=True)
-    for n, d in ((1, 2), (2, 3)):  # stage 1 carries a tone, stage 2 is silent
-        tone = ["-f", "lavfi", "-i", f"sine=d={d}"] if n == 1 else []
-        subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"color=c=red:s=64x96:d={d}:r=24", *tone,
-                        "-shortest", str(run / "videos" / f"stage_{n}.mp4")], check=True)
-    out = mt.make_scenario(run, str(tmp_path / "out.mp4"), transition=transition, transition_seconds=0.5, fade_in=0.2)
+def test_an_unsynced_edit_plays_every_entry_in_full_through_transitions(tmp_path, transition):
+    d = tmp_path / "proj"
+    (d / "interp" / "videos").mkdir(parents=True)
+    (d / "project.json").write_text(json.dumps({"engine": "krea2", "stages": [{"id": 1}, {"id": 2}]}))
+    _clip(d / "interp" / "videos" / "stage_1.mp4", 2, True)
+    _clip(d / "interp" / "videos" / "stage_2.mp4", 3, False)
+    spec = {"timeline": [{"stage": 1}, {"stage": 2}], "transition": {"type": transition, "seconds": 0.5}, "fade_in": 0.2}
+    out = mt.make_edit(d, spec, str(tmp_path / "out.mp4"))
     frames = int(subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v", "-show_entries",
                                  "stream=nb_read_frames", "-of", "csv=p=0", str(out)], capture_output=True, text=True).stdout)
-    full = 60 + 90  # each clip in full, at the 30 fps edit
-    assert frames == (full if transition == "cut" else full - 15)  # one 0.5 s overlap
+    assert frames == (150 if transition == "cut" else 135)  # each clip in full at 30 fps, one 0.5 s overlap
     assert mt.has_audio(out)
-    out = mt.make_scenario(run, str(tmp_path / "end.mp4"), transition=transition, transition_seconds=0.5,
-                             opts=mt.EditOptions(trims_end={2: 1.0}))
-    short = int(subprocess.run(["ffprobe", "-v", "error", "-count_frames", "-select_streams", "v", "-show_entries",
-                                "stream=nb_read_frames", "-of", "csv=p=0", str(out)], capture_output=True, text=True).stdout)
-    assert short == frames - 30  # --trim-end 2=1: one second off stage 2's end

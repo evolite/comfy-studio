@@ -27,37 +27,26 @@ def test_audio_list_reads_only_the_audio_dir():
     assert a["tracks"] == [str(config.AUDIO_DIR / "x.mp3")] and a["beat_files"] == ["audio/x.json"]
 
 
-def test_edit_args_mix_stills_into_a_clip_edit(tmp_path):
-    import pytest
-    from jobs import Manager
-    from projects import ApiError
-    (tmp_path / "finish").mkdir()
-    argv = Manager.edit_args(tmp_path, "p", {"mode": "animate", "still_stages": [2, 4], "stills_from": "finish"}, "interp", [1, 2, 3, 4])
-    i = argv.index("--as-still")
-    assert argv[i:i + 5] == ["--as-still", "2", "4", "--stills-from", str(tmp_path / "finish")]
-    assert "--as-still" not in Manager.edit_args(tmp_path, "p", {"mode": "stills", "still_stages": [2]}, "", [1, 2])
-    for bad in ("nope", "../finish"):
-        with pytest.raises(ApiError):
-            Manager.edit_args(tmp_path, "p", {"mode": "animate", "still_stages": [2], "stills_from": bad}, "", [1, 2])
-
-
-def test_no_music_settings_are_saved_and_become_edit_flags(tmp_path):
+def test_the_edit_spec_is_saved_validated_and_starts_from_the_project():
     import json
-    from jobs import Manager
-    d = config.PIPELINES_DIR / "20261002_scen"
-    d.mkdir(parents=True)
-    (d / "project.json").write_text(json.dumps({"engine": "full", "settings": {}, "stages": [{"id": 1, "krea_scene": "s"}]}))
+    d = config.PIPELINES_DIR / "20261002_spec"
+    (d / "interp" / "videos").mkdir(parents=True)
+    (d / "hires").mkdir()
+    (d / "interp" / "videos" / "stage_1.mp4").touch()
+    (d / "hires" / "stage_2.png").touch()
+    (d / "project.json").write_text(json.dumps({"engine": "full", "settings": {}, "music": {"none": True, "transition": "fadeblack"},
+                                                "stages": [{"id": 1}, {"id": 2}, {"id": 3}]}))
     c = client()
-    r = c.put("/api/projects/20261002_scen/music", json={"none": True, "transition": "fadeblack", "transition_seconds": "0.8", "fade_in": 0.3})
+    first = c.get("/api/projects/20261002_spec/edit").json()  # the first spec: what the folders hold, the old music block carried over
+    assert first["timeline"] == [{"stage": 1, "as": "clip"}, {"stage": 2, "as": "still"}]
+    assert first["music"] is None and first["transition"]["type"] == "fadeblack" and first["source"] == {"clips": "interp", "stills": "hires"}
+    r = c.put("/api/projects/20261002_spec/edit", json={**first, "timeline": [{"stage": 2, "as": "still", "beats": "6"}], "clip_volume": "0.5"})
     assert r.status_code == 200, r.text
-    assert json.loads((d / "project.json").read_text())["music"] == {"none": True, "transition": "fadeblack", "transition_seconds": 0.8, "fade_in": 0.3}
-    assert c.put("/api/projects/20261002_scen/music", json={"none": True, "transition": "swirl"}).status_code == 400
-    assert c.put("/api/projects/20261002_scen/music", json={"none": False}).json() == {"music": None}  # off = back to the default track
-    argv = Manager.edit_args(tmp_path, "p", {"mode": "animate", "no_music": True, "transition": "dissolve", "transition_seconds": 1,
-                                             "clip_audio": True, "mute_clip_audio": [2]}, "interp", [1, 2])
-    assert "--no-music" in argv and "--clip-audio" not in argv
-    assert argv[argv.index("--transition"):argv.index("--transition") + 4] == ["--transition", "dissolve", "--transition-seconds", "1"]
-    assert argv[argv.index("--mute-clip-audio") + 1] == "2"
+    saved = json.loads((d / "project.json").read_text())
+    assert "music" not in saved and saved["edit"]["timeline"] == [{"stage": 2, "as": "still", "beats": 6}] and saved["edit"]["clip_volume"] == 0.5
+    for bad in ({"timeline": [{"stage": 9}]}, {"transition": {"type": "swirl"}}, {"source": {"clips": "../x"}}, {"fade_out": 99}):
+        assert c.put("/api/projects/20261002_spec/edit", json={**first, **bad}).status_code == 400, bad
+
 
 
 def test_remix_copies_picked_stages():
@@ -165,13 +154,15 @@ def test_civitai_post_exports_still_and_clip_pairs(monkeypatch):
     assert c.post("/api/projects/20261001_cv/civitai/post", json={"items": [{"stage": 1, "still": "hires", "clip": "hires"}]}).status_code == 404
 
 
-def test_beat_and_no_music_edits_are_separate_jobs_files_and_timings(tmp_path):
+def test_beat_and_no_music_edits_are_separate_jobs_files_and_timings():
     import jobs
     from jobs import Job, Manager
-    beat, nm = {"folder": "interp", "stages": [1, 2]}, {"folder": "interp", "stages": [1, 2], "no_music": True}
+    beat, nm = {"kind": "beat"}, {"kind": "nomusic"}
     assert Job("j1", "p", "edit", [], beat).key() != Job("j2", "p", "edit", [], nm).key()
-    name = lambda req: (a := Manager.edit_args(tmp_path, "p", req, "interp", [1, 2]))[a.index("--out-name") + 1]
-    assert name(beat).startswith("p_edit_") and name(nm).startswith("p_nomusic_")
+    assert jobs.edit_kind({"no_music": True}) == "nomusic"  # an older job's request
+    synced, flowing = {"music": {"beats": "audio/x.json"}, "sync": True}, {"music": None, "sync": True}
+    name = lambda spec: (a := Manager._name_flag("p", {}, spec))[a.index("--out-name") + 1]
+    assert name(synced).startswith("p_edit_") and name(flowing).startswith("p_nomusic_")
     jobs.save_edit_timing("nomusic", 60, 1500)
     jobs.save_edit_timing("beat", 40, 1400)
     assert jobs.edit_timing("nomusic") == {"seconds": 60, "frames": 1500} and jobs.edit_timing("beat")["seconds"] == 40

@@ -11,7 +11,6 @@ A failed job in a lane (not `free`: its failures don't fix themselves) is submit
 RETRY_TIMES times in a row (overnight: a RunPod GPU that isn't free, a cloud timeout); cancelling the failed job stops it.
 """
 import json
-import re
 import sys
 import threading
 import time
@@ -21,7 +20,7 @@ from pathlib import Path
 
 import jobstore  # first: it puts the repo root (config.py) on sys.path
 import config  # noqa: E402
-from projects import PREVIEW_GATED, ROOT, ApiError, load, preview_approved, project_dir
+from projects import PREVIEW_GATED, ROOT, ApiError, edit_plan, get_edit, load, preview_approved, project_dir
 import voice_registry  # noqa: E402  # pipeline/, on sys.path via projects
 
 sys.path.insert(0, str(ROOT / "pipeline"))
@@ -49,7 +48,10 @@ def send_pushover(title, message):
 
 
 def edit_kind(req):
-    """'nomusic' for a full-length (scenario) edit -- no music, or music without beat sync -- else 'beat'."""
+    """'beat' for an edit synced to the music, 'nomusic' for a flowing one (no music, or music laid over): edit_args sets it
+    from the spec; older jobs carry no_music / beat_sync."""
+    if req.get("kind"):
+        return req["kind"]
     return "nomusic" if req.get("no_music") or req.get("beat_sync") is False else "beat"
 
 
@@ -94,13 +96,6 @@ ANIMATE = tuple(animate_action(t) for t in steps.STEPS["animate"].targets)
 EVENT = "::event "  # pipeline/events.py PREFIX: a machine-readable progress line (stage status, timings, prompt ids)
 NO_JOB = "no such job"
 LOCAL_DEFAULT = config.LOCAL_COMFY_URL
-EDIT_FLAGS = {"audio": "--audio", "beat_times_file": "--beat-times-file", "start_time": "--start-time",
-              "lead_in_seconds": "--lead-in-seconds", "subcuts_per_image": "--subcuts-per-image",
-              "beats_per_cut": "--beats-per-cut", "last_weight": "--last-weight",
-              "clip_volume": "--clip-volume", "music_volume": "--music-volume", "duck": "--duck",
-              "fade_out": "--fade-out", "transition": "--transition", "transition_seconds": "--transition-seconds",
-              "still_seconds": "--still-seconds", "fade_in": "--fade-in", "collage_beats": "--collage-beats",
-              "card_sound_volume": "--card-sound-volume"}
 
 
 
@@ -336,81 +331,28 @@ class Manager:
         return argv + list(map(str, stages))
 
     @staticmethod
-    def _still_flags(d, req, flags: list) -> list:
-        """--as-still stages (a stills/clip mix), from stills_from (validated; "" = the project root)."""
-        as_still = [int(i) for i in (req.get("still_stages") or [])]
-        if not as_still or req.get("mode") == "stills":
-            return flags
-        src = req.get("stills_from") or ""
-        if src and (not re.fullmatch(r"[\w-]+", src) or not (d / src).is_dir()):
-            raise ApiError(f"no stills folder {src!r}")
-        return flags + ["--as-still", *map(str, as_still), "--stills-from", str(d / src)]
-
-    @staticmethod
-    def _polaroid_flags(d, req, flags: list) -> list:
-        """Polaroid stills, the collage outro (its stages, from collage_from: validated, "" = the project root) and the card size."""
-        if req.get("polaroid"):
-            flags = flags + ["--polaroid"]
-        if req.get("card_sounds"):
-            flags = flags + ["--card-sounds"]
-        collage = [int(i) for i in (req.get("collage") or [])]
-        if collage:
-            src = req.get("collage_from") or ""
-            if src and (not re.fullmatch(r"[\w-]+", src) or not (d / src).is_dir()):
-                raise ApiError(f"no stills folder {src!r}")
-            flags = flags + ["--collage", *map(str, collage), "--collage-from", str(d / src)]
-        if req.get("card_size") not in (None, ""):
-            size = int(req["card_size"])
-            if not 300 <= size <= 1080:
-                raise ApiError("card size must be 300-1080 px")
-            flags = flags + ["--card-size", str(size)]
-        return flags
-
-    @staticmethod
-    def _audio_flags(req, flags: list) -> list:
-        """The sound flags. The clips' own sound is the base; the music a layer over it from music_from_stage on:
-        no_music = full-length stages, their sound only (--no-music); beat_sync False = the same layout with the track over it
-        (--no-sync); else the beat-cut edit with the clips' sound under the music (--clip-audio; a stills edit has none)."""
-        mutes = Manager._mute_flags(req)
-        if req.get("no_music"):
-            return flags + ["--no-music"] + mutes
-        music = (["--ambient-music"] if req.get("ambient_music") else []) + \
-                (["--music-from-stage", str(int(req["music_from_stage"]))] if req.get("music_from_stage") not in (None, "") else [])
-        if req.get("beat_sync") is False:
-            return flags + ["--no-sync"] + music + mutes
-        clip = ["--clip-audio"] + mutes if req.get("clip_audio", True) and req.get("mode") != "stills" else []
-        return flags + music + clip
-
-    @staticmethod
     def edit_args(d, project, req, folder, stages):
-        words = ([folder] if folder else []) + ([req["mode"]] if req.get("mode") in ("animate", "stills") else []) + list(map(str, stages))
-        flags = Manager._name_flag(project, req)
-        for k, flag in EDIT_FLAGS.items():
-            if req.get(k) not in (None, ""):
-                flags += [flag, str(req[k])]
-        if req.get("zoom"):
-            flags += ["--zoom"] + ([] if req["zoom"] is True else [str(req["zoom"])])
-        flags = Manager._still_flags(d, req, flags)
-        flags = Manager._polaroid_flags(d, req, flags)
-        flags = Manager._audio_flags(req, flags)
-        return words + (flags if words else ["--"] + flags)
+        """make_edit's arguments: a snapshot of the saved edit spec (so the render is what was on screen when Render was
+        clicked, whatever is changed while it runs) and the output name, named by the edit's kind. Sets req["kind"]."""
+        spec = get_edit(project)
+        edit_plan(project)  # a spec that can't be planned (a missing clip, no beats...) fails here, as a 400
+        req["kind"] = "beat" if spec["music"] and spec["sync"] else "nomusic"
+        snap = d / "_debug" / "edit_specs" / f"{time.strftime('%Y%m%d_%H%M%S')}.json"
+        snap.parent.mkdir(parents=True, exist_ok=True)
+        snap.write_text(json.dumps(spec, indent=1))
+        return ["--", "--spec", str(snap), *Manager._name_flag(project, req, spec)]
 
     @staticmethod
-    def _name_flag(project, req):
-        if req.get("no_music"):
+    def _name_flag(project, req, spec):
+        if not spec["music"]:
             kind = "nomusic"
         else:
-            kind = "edit" if req.get("beat_sync", True) else "music"
+            kind = "edit" if spec["sync"] else "music"
         name = req.get("out_name") or f"{project}_{kind}_{time.strftime('%Y%m%d_%H%M%S')}.mp4"
         name = Path(name).name
         if not name.endswith(".mp4"):
             name += ".mp4"
-        return ["--out-name", name]  # make_edit writes it to <folder>/edits/
-
-    @staticmethod
-    def _mute_flags(req):
-        muted = [int(i) for i in (req.get("mute_clip_audio") or [])]
-        return ["--mute-clip-audio", *map(str, muted)] if muted else []
+        return ["--out-name", name]  # make_edit writes it to <project>/edits/
 
     def submit(self, project, action, req):
         argv = self.build_argv(project, action, req)

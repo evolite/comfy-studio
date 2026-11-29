@@ -60,7 +60,7 @@ are merged per top-level key instead (`config.library_merged`). Web UI edits (Lo
   using them runs locally; cloud runs refuse them.
 
 ## project.json
-`{"engine", "seed"?, "video_engine"?, "voice"?, "settings": {...}, "stages": [...]}`. `settings` = run-wide tunables (keys in
+`{"engine", "seed"?, "video_engine"?, "voice"?, "settings": {...}, "stages": [...], "edit"?}` (`edit` = the Compose spec). `settings` = run-wide tunables (keys in
 `pipeline/graph_settings.py`, unknown keys error); a stage can override any of them; a key absent everywhere takes the
 template's value. Each stage: stable `id` (names its `stage_N` files; gaps fine, order = array order), `krea_scene`,
 `il_scene`, `loras`, `motion`, `duration`, `video_loras`, optional `seed`/`video_seed`/`video_engine`/`voice`/`shot`. LoRA
@@ -77,7 +77,7 @@ seeds and settings used.
 | (face) | `generate N.. --face [--local]` | replaces `IL/stage_N.png` |
 | ③ Finish | `generate [N..] --finish [--local] [--from hires\|IL]` (SeedVR2, optional) | `finish/` |
 | ④ Animate | `animate [folder] [N..] [--target cloud\|runpod] [--dry-run]` (paid; i2v + RIFE ×2 in the same job; `--dry-run` builds every clip graph for free) | `<folder>/videos/` (24 fps) + `interp/videos/` (48 fps) |
-| ⑥ Edit | `edit [folder] [animate\|stills] [N..] [make_edit args]` | `<folder>/edits/` |
+| ⑥ Edit | `edit [--plan]` (the saved `edit` spec; `--plan` = its timing as JSON) | `edits/` |
 | ⑦ Civitai | web UI Civitai tab: best still (with Civitai metadata) + clip per picked stage | `data/civitai/<project>_<time>/` |
 
 No N = every stage missing that output; with N = redo those (the old file moves to `_debug/`). The web UI board has one phase
@@ -98,11 +98,12 @@ don't write shots or space.json and don't run it; backgrounds are written straig
   (`pipeline/targets/`: cloud, local, runpod = the pod as a ComfyUI URL). An edit to a stage still waiting in a local/pod queue is
   picked up: the runner swaps its graph after each finished stage.
 - **`animate` spends credits for every missing clip it finds** — never use it as a dry check, and never start one while another
-  is in flight. `duration` is free-form (1–8 s, snapped to the 24 fps frame grid).
-- **Sound** (Compose): the clips' own audio is the base; music is an optional layer (off by default), beat sync an add-on to it.
-  No music = scenario cut (`--no-music`): every stage in full, joined by an xfade `transition`; music without sync = the same
-  layout with the track over it (`--no-sync`); `--music-from-stage ID` brings the music in at that stage.
-- `edit` (`video/make_edit.py`) is **frame-exact** (cumulative integer frame counts). After changing it, verify the total frame
+  is in flight. `duration` is free-form (1–15 s, snapped to the 24 fps frame grid).
+- **Edit** (Compose, `video/make_edit.py`): one spec in project.json `edit` (timeline, sources, music, sync, style; keys in
+  make_edit's docstring). Every clip plays whole (a trim is its cut/ file); synced, each cut moves onto a beat by a retime of at
+  most 10 % (else it is cut on a beat); the music comes in at `music.in_at`, the shots before it play with their own sound only.
+  `plan_edit` is the one timing source: the page draws `/api/projects/<p>/edit/plan`, the render follows the same plan.
+- `edit` is **frame-exact** (boundaries rounded cumulatively to whole frames). After changing it, verify the total frame
   count and PSNR-compare against a previous edit.
 
 ## Comfy Cloud API quirks

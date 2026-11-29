@@ -589,7 +589,7 @@ def cut(name, sid, folder, start, end):
         start, end = float(start), float(end)
     except (TypeError, ValueError):
         raise ApiError("start and end must be seconds")
-    length = make_edit.clip_duration.__wrapped__(src)  # uncached: a re-animate replaces the file under the same path
+    length = make_edit.clip_duration(src)  # cached per file version
     if not 0 <= start < end <= length + 0.05 or end - start < cut_clip.MIN_SECONDS:
         raise ApiError(f"need 0 <= start < end <= {length:.2f} and at least {cut_clip.MIN_SECONDS}s kept")
     cut_clip.cut(d, sid, folder, start, min(end, length))
@@ -659,8 +659,9 @@ def import_image(name, sid, url):
     return {"folder": "import", "size": list(img.size)}
 
 
-# --- music: which track/beats the edit will use, and the clip lengths that fit it --------------------
+# --- the edit: its saved spec (project.json "edit", video/make_edit.py), its timing plan, and the clip lengths that fit the music ---
 DEFAULT_BEATS = config.DEFAULT_BEATS  # relative to config.DATA_DIR
+MAX_CLIP_SECONDS = 15  # the longest clip a stage renders (the duration list's end)
 
 
 def beat_file(rel):
@@ -670,27 +671,26 @@ def beat_file(rel):
     return f
 
 
-def fitting_durations(beats, beats_per_cut=2, engine=animate_pipeline.DEFAULT_ENGINE):
-    """Clip lengths on the i2v engine's frame grid (MiniMax 17k+5, LTX 8k+1; up to 8s) and how well each fills whole cuts of this music.
-    A clip gets round(length / cut) cuts, capped at make_edit.MAX_SUBCUTS_PER_STAGE (what the default edit does);
-    `coverage` = cuts' total / clip length (100% = no unused tail, no freeze). `request` is the value to send as the
-    duration: floored to 0.01s so it snaps to exactly this grid point."""
+def fitting_durations(beats, engine=animate_pipeline.DEFAULT_ENGINE):
+    """Clip lengths on the i2v engine's frame grid (MiniMax 17k+5, LTX 8k+1; up to MAX_CLIP_SECONDS) and how close each lands on
+    a whole number of beats of this music. The edit plays a clip whole and retimes it onto the nearest beat (at most
+    make_edit.RETIME), so `coverage` = beats' length / clip length (100% = no retime) and `recommended` = within 3% on a whole
+    bar (4 beats). `request` is the value to send as the duration: floored to 0.01s so it snaps to exactly this grid point."""
     bt, start = make_edit.load_beats(beat_file(beats))
     beat = (bt[-1] - bt[0]) / (len(bt) - 1)
-    cut = beats_per_cut * beat
     opts = []
     e = animate_pipeline.engine_spec(engine)
-    for k in range(e["min_k"], 8 * e["fps"] // e["grid"] + 1):
+    for k in range(e["min_k"], MAX_CLIP_SECONDS * e["fps"] // e["grid"] + 1):
         frames = e["grid"] * k + e["offset"]
         secs = frames / e["fps"]
         if secs < 1.0:  # below the shortest duration a stage takes
             continue
-        raw = secs / cut
-        n = max(1, min(make_edit.MAX_SUBCUTS_PER_STAGE, round(raw)))
-        cov = n * cut / secs
-        opts.append({"request": math.floor(secs * 100) / 100, "frames": frames, "seconds": round(secs, 2), "cuts": n,
-                     "coverage": round(cov, 2), "recommended": n == round(raw) and 0.93 <= cov <= 1.06})
-    return {"beat_times_file": str(beat_file(beats).relative_to(config.DATA_DIR)), "bpm": round(60 / beat, 1), "beat": round(beat, 3), "cut": round(cut, 3), "start_time": start, "options": opts}
+        n = max(1, round(secs / beat))
+        cov = n * beat / secs
+        opts.append({"request": math.floor(secs * 100) / 100, "frames": frames, "seconds": round(secs, 2), "beats": n,
+                     "coverage": round(cov, 2), "recommended": n % 4 == 0 and abs(cov - 1) <= 0.03})
+    return {"beat_times_file": str(beat_file(beats).relative_to(config.DATA_DIR)), "bpm": round(60 / beat, 1), "beat": round(beat, 3),
+            "start_time": start, "options": opts}
 
 
 def put_start(beats, start_time):
@@ -703,34 +703,146 @@ def put_start(beats, start_time):
     return data["start_time"]
 
 
-# no-music ("scenario") edit settings, saved in project.json "music" beside the track: {"none": true, "transition": "fade", ...}
-SCENARIO_NUMS = ("transition_seconds", "still_seconds", "fade_in", "fade_out")
+CLIP_FOLDERS = ("interp", "finish", "hires", "IL", "preview")  # where an edit's clips come from, by preference (interp = 48 fps)
+STILL_FOLDERS = ("finish", "hires", "IL", "preview")
 
 
-def _validated_music(music) -> dict:
-    """The scenario-edit settings, validated and coerced: numbers as floats, blanks dropped."""
-    if music.get("beat_times_file"):
-        beat_file(music["beat_times_file"])
-    if music.get("audio"):
-        f = Path(music["audio"]).resolve()
+def _has(d, folder, sid, kind):
+    return (d / folder / ("videos" if kind == "clip" else "") / f"stage_{sid}.{'mp4' if kind == 'clip' else 'png'}").is_file()
+
+
+def _first_spec(d, cfg) -> dict:
+    """A project's first edit spec: every stage in project order as its clip (cut/ or the clip folder), else its still; the
+    clip and still folders that hold the most; the old `music` block (track, transition, fades) carried over."""
+    count = lambda f, kind: sum(_has(d, f, s, kind) for s in stage_ids(cfg))
+    clips = max(CLIP_FOLDERS, key=lambda f: (count(f, "clip"), f == "interp"))
+    stills = max(STILL_FOLDERS, key=lambda f: (count(f, "still"), -STILL_FOLDERS.index(f)))
+    timeline = []
+    for sid in stage_ids(cfg):
+        if (d / make_edit.CUT_FOLDER / "videos" / f"stage_{sid}.mp4").is_file() or _has(d, clips, sid, "clip"):
+            timeline.append({"stage": sid, "as": "clip"})
+        elif _has(d, stills, sid, "still"):
+            timeline.append({"stage": sid, "as": "still"})
+    old = cfg.get("music") or {}
+    music = None if old.get("none") else {"beats": old.get("beat_times_file") or DEFAULT_BEATS, "track": old.get("audio"), "in_at": 0}
+    spec = {"timeline": timeline, "source": {"clips": clips, "stills": stills}, "music": music, "sync": True}
+    if old.get("transition"):
+        spec["transition"] = {"type": old["transition"], "seconds": old.get("transition_seconds", 0.6)}
+    for k in ("fade_in", "fade_out", "still_seconds"):
+        if old.get(k) is not None:
+            spec[k] = old[k]
+    return spec
+
+
+def get_edit(name) -> dict:
+    """The project's edit spec with every default filled in (a project without one gets its first: _first_spec)."""
+    cfg = load(name)
+    return make_edit.full_spec(cfg.get("edit") or _first_spec(project_dir(name), cfg))
+
+
+def _num(v, lo, hi, what):
+    try:
+        x = float(v)
+    except (TypeError, ValueError):
+        raise ApiError(f"{what} must be a number")
+    if not lo <= x <= hi:
+        raise ApiError(f"{what} must be {lo}-{hi}")
+    return x
+
+
+def _folder(d, f, what):
+    if not isinstance(f, str) or not re.fullmatch(r"[\w-]+", f) or not (d / f).is_dir():
+        raise ApiError(f"no {what} folder {f!r}")
+    return f
+
+
+def _validated_timeline(cfg, timeline) -> list:
+    ids = set(stage_ids(cfg))
+    out = []
+    for e in timeline or []:
+        sid = int(e.get("stage", -1))
+        if sid not in ids:
+            raise ApiError(f"no stage {sid}")
+        if e.get("as", "clip") not in ("clip", "still"):
+            raise ApiError("a timeline entry is a clip or a still")
+        item = {"stage": sid, "as": e.get("as", "clip")}
+        if e.get("mute"):
+            item["mute"] = True
+        if e.get("beats") not in (None, ""):
+            item["beats"] = int(_num(e["beats"], 1, 64, "a still's beats"))
+        out.append(item)
+    return out
+
+
+def _validated_music(music, n) -> dict | None:
+    if not music:
+        return None
+    beat_file(music.get("beats"))
+    if music.get("track"):
+        f = config.data_path(music["track"]).resolve()
         if f.parent != config.AUDIO_DIR.resolve() or not f.is_file():
-            raise ApiError("audio must be a file in the audio folder")
-    if music.get("transition") and music["transition"] not in make_edit.TRANSITIONS:
+            raise ApiError("the track must be a file in the audio folder")
+    out = {"beats": music.get("beats") or DEFAULT_BEATS, "track": music.get("track") or None,
+           "in_at": int(_num(music.get("in_at") or 0, 0, max(n - 1, 0), "music in"))}
+    if music.get("start") not in (None, ""):
+        out["start"] = _num(music["start"], 0, 3600, "the music's start")
+    out["volume"] = _num(music.get("volume", 1.0), 0, 4, "music volume")
+    out["duck"] = _num(music.get("duck", 0.0), 0, 1, "duck")
+    out["ambient"] = bool(music.get("ambient"))
+    return out
+
+
+def validated_edit(name, spec) -> dict:
+    """The spec as saved: known keys only, numbers coerced and in range, folders/stages/files checked."""
+    d, cfg = project_dir(name), load(name)
+    timeline = _validated_timeline(cfg, spec.get("timeline"))
+    src = {**make_edit.DEFAULTS["source"], **(spec.get("source") or {})}
+    t = {**make_edit.DEFAULTS["transition"], **(spec.get("transition") or {})}
+    if t["type"] not in make_edit.TRANSITIONS:
         raise ApiError(f"transition must be one of {', '.join(make_edit.TRANSITIONS)}")
-    for k in SCENARIO_NUMS:
-        if music.get(k) not in (None, "") and not 0 <= float(music[k]) <= 30:
-            raise ApiError(f"{k} must be 0-30 s")
-    return {k: (float(v) if k in SCENARIO_NUMS else v) for k, v in music.items()
-            if k in ("beat_times_file", "audio", "none", "transition", *SCENARIO_NUMS) and v not in (None, "", False)}
+    pol = {**make_edit.DEFAULTS["polaroid"], **(spec.get("polaroid") or {})}
+    ids = set(stage_ids(cfg))
+    if any(int(s) not in ids for s in pol["collage"] or []):
+        raise ApiError("the collage names a stage that isn't in the project")
+    return {
+        "timeline": timeline,
+        "source": {"clips": _folder(d, src["clips"], "clips"), "stills": _folder(d, src["stills"], "stills")},
+        "music": _validated_music(spec.get("music"), len(timeline)),
+        "sync": bool(spec.get("sync", True)),
+        "transition": {"type": t["type"], "seconds": _num(t["seconds"], 0, 5, "transition seconds")},
+        "clip_volume": _num(spec.get("clip_volume", 1.0), 0, 4, "clip volume"),
+        "fade_in": _num(spec.get("fade_in", 0.0), 0, 30, "fade-in"),
+        "fade_out": _num(spec.get("fade_out", make_edit.FADE_OUT), 0, 30, "fade-out"),
+        "still_seconds": _num(spec.get("still_seconds", make_edit.STILL_SECONDS), 0.5, 30, "a still's seconds"),
+        "zoom": _num(spec["zoom"], 1, 3, "zoom") if spec.get("zoom") not in (None, "", False) else None,
+        "polaroid": {"on": bool(pol["on"]), "collage": [int(s) for s in pol["collage"] or []],
+                     "size": int(_num(pol["size"], 300, 1080, "card size")) if pol.get("size") not in (None, "") else None,
+                     "beats": int(_num(pol["beats"] or 2, 1, 16, "beats per card")), "sounds": bool(pol["sounds"]),
+                     "sound_volume": _num(pol["sound_volume"], 0, 4, "card sound volume")},
+    }
 
 
 @locked
-def put_music(name, music):
+def put_edit(name, spec) -> dict:
+    """Save the edit spec (the old `music` block goes: the spec carries it now)."""
     cfg = load(name)
-    music = _validated_music(music) if music else None
-    if music:
-        cfg["music"] = music
-    else:
-        cfg.pop("music", None)
+    cfg["edit"] = validated_edit(name, spec)
+    cfg.pop("music", None)
     _write_json(project_dir(name) / PROJECT_JSON, cfg)
-    return cfg.get("music")
+    return make_edit.full_spec(cfg["edit"])
+
+
+def edit_plan(name, spec=None) -> dict:
+    """The edit's timing (make_edit.plan_edit: what a render would do, free): the saved spec, or one being tried."""
+    d = project_dir(name)
+    try:
+        spec = validated_edit(name, spec) if spec is not None else get_edit(name)
+        return make_edit.plan_edit(d, spec).as_json(d)
+    except (FileNotFoundError, ValueError) as e:
+        raise ApiError(str(e))
+
+
+def edit_beats_file(name) -> str:
+    """The beat file the project's edit is cut to (its music's, else the house track's): the duration list follows it."""
+    m = load(name).get("edit", {}).get("music") or {}
+    return m.get("beats") or DEFAULT_BEATS

@@ -492,3 +492,23 @@ button.msg.toast { position:fixed; left:50%; bottom:16px; transform:translateX(-
 .costchip { display:inline-flex; align-items:center; height:30px; padding:0 8px; border-radius:8px; color:var(--dim); font-size:12px; font-variant-numeric:tabular-nums; cursor:default; }
 .costchip:hover { color:var(--fg); }
 .chip-cost { font-size:11px; color:var(--dim); font-variant-numeric:tabular-nums; }
+/* Compose timeline (EditTimeline.tsx): chips as long as they play, the beat grid under them, the music-in marker */
+.etl-tools { display:flex; align-items:center; gap:6px; margin-bottom:6px; }
+.etl-scroll { overflow-x:auto; background:var(--panel2); border:1px solid var(--line); border-radius:8px; padding:6px 8px 4px; }
+.etl-inner { position:relative; }
+.etl-ruler { position:relative; height:14px; font-size:10px; color:var(--dim); } .etl-ruler span { position:absolute; top:0; transform:translateX(-50%); }
+.etl-music { position:relative; height:22px; }
+.etl-song { position:absolute; top:3px; height:16px; border-radius:4px; background:color-mix(in srgb, var(--accent) 30%, transparent); font-size:11px; line-height:16px; padding:0 6px; white-space:nowrap; overflow:hidden; }
+.etl-marker { position:absolute; top:0; z-index:2; transform:translateX(-50%); height:22px; padding:0 6px; border-radius:4px; border:1px solid var(--accent); background:var(--accent); color:#fff; font-size:11px; cursor:ew-resize; touch-action:none; }
+.etl-chips { position:relative; height:118px; margin-top:2px; }
+.etl-chip { position:absolute; top:0; height:118px; padding:0; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:#000; cursor:grab; }
+.etl-chip video, .etl-chip img { width:100%; height:100%; object-fit:cover; display:block; opacity:.85; pointer-events:none; }
+.etl-chip.sel { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent); } .etl-chip.dragging { opacity:.4; } .etl-chip.pre { filter:saturate(.6); }
+.etl-label { position:absolute; left:3px; bottom:3px; right:3px; font-size:11px; color:#fff; text-shadow:0 1px 2px #000; text-align:left; white-space:nowrap; overflow:hidden; }
+.etl-badge { position:absolute; top:3px; left:3px; font-size:10px; padding:0 4px; border-radius:6px; background:rgba(0,0,0,.65); color:#fff; }
+.etl-badge.ok { color:#8fe39b; } .etl-badge.warn { color:#ffcc66; }
+.etl-beats { position:relative; height:12px; margin-top:3px; } .etl-beats i { position:absolute; top:4px; width:1px; height:5px; background:var(--dim); opacity:.6; }
+.etl-beats i.bar { top:0; height:12px; opacity:1; background:var(--fg); }
+.inspector .insp-body { display:flex; gap:14px; align-items:flex-start; } .insp-media { width:180px; max-height:270px; object-fit:contain; background:#000; border-radius:6px; }
+.insp-ctl { display:flex; flex-direction:column; gap:8px; flex:1; min-width:0; } .addpair { display:inline-flex; gap:2px; }
+@media (max-width:640px) { .inspector .insp-body { flex-direction:column; } .insp-media { width:100%; } }

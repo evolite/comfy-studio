@@ -818,13 +818,13 @@ async def job_events(jid: str, request: Request):
 
 # --- audio -------------------------------------------------------------------------------------------
 @app.get("/api/durations")
-def durations(beat_times_file: str = "", beats_per_cut: int = 2, engine: str = "minimax"):
+def durations(beat_times_file: str = "", engine: str = "minimax"):
     try:
         P.animate_pipeline.engine_spec(engine)
     # engine_spec's sys.exit (unknown engine) becomes the request's 400 -- re-raising it would kill the server
     except SystemExit as e:  # NOSONAR(S5754)
         raise P.ApiError(str(e)) from e
-    return P.fitting_durations(beat_times_file, beats_per_cut, engine)
+    return P.fitting_durations(beat_times_file, engine)
 
 
 @app.get("/api/edit-timing")
@@ -837,9 +837,27 @@ def audio_start(body: dict = Body(...)):
     return {"start_time": P.put_start(body.get("beat_times_file"), body["start_time"])}
 
 
-@app.put("/api/projects/{name}/music")
-def project_music(name: str, body: dict = Body(...)):
-    return {"music": P.put_music(name, body)}
+@app.get("/api/projects/{name}/edit")
+def edit_get(name: str):
+    """The project's edit spec (project.json "edit", defaults filled in; video/make_edit.py's docstring has the keys)."""
+    return P.get_edit(name)
+
+
+@app.put("/api/projects/{name}/edit")
+def edit_put(name: str, body: dict = Body(...)):
+    return P.put_edit(name, body)
+
+
+@app.get("/api/projects/{name}/edit/plan")
+def edit_plan(name: str):
+    """The saved edit's timing: every entry's start, length and retime, the music's entry and the beats (free, no render)."""
+    return P.edit_plan(name)
+
+
+@app.post("/api/projects/{name}/edit/plan")
+def edit_plan_try(name: str, body: dict = Body(...)):
+    """The timing of a spec not saved yet (the page plans while you drag)."""
+    return P.edit_plan(name, body)
 
 
 @app.get("/api/audio")
@@ -869,10 +887,10 @@ def audio_track(beat_times_file: str = "", audio: str = ""):
 
 
 @app.get("/api/audio/clip")
-def audio_clip(beat_times_file: str = "", audio: str = ""):
-    """PREVIEW_SECONDS of the track an edit with these settings would use, starting at the beat file's start time."""
+def audio_clip(beat_times_file: str = "", audio: str = "", start: str = ""):
+    """PREVIEW_SECONDS of the track an edit with these settings would use, from `start` (s), else the beat file's start time."""
     f = _track(beat_times_file, audio)
-    start = P.make_edit.load_beats(P.beat_file(beat_times_file))[1] or 0
+    start = float(start) if start else P.make_edit.load_beats(P.beat_file(beat_times_file))[1] or 0
     r = subprocess.run(["ffmpeg", "-v", "error", "-ss", str(start), "-t", str(PREVIEW_SECONDS), "-i", str(f), "-vn",
                         "-c:a", "libmp3lame", "-q:a", "4", "-f", "mp3", "-"], capture_output=True)
     if r.returncode or not r.stdout:
