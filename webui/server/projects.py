@@ -712,14 +712,19 @@ def _has(d, folder, sid, kind):
 
 
 def _first_spec(d, cfg) -> dict:
-    """A project's first edit spec: every stage in project order as its clip (cut/ or the clip folder), else its still; the
+    """A project's first edit spec: the stages whose clip is approved (✓ where it plays from: cut/ or the clip folder), in project
+    order; with none approved, every stage as its clip, else its still. The
     clip and still folders that hold the most; the old `music` block (track, transition, fades) carried over."""
     count = lambda f, kind: sum(_has(d, f, s, kind) for s in stage_ids(cfg))
     clips = max(CLIP_FOLDERS, key=lambda f: (count(f, "clip"), f == "interp"))
     stills = max(STILL_FOLDERS, key=lambda f: (count(f, "still"), -STILL_FOLDERS.index(f)))
-    timeline = []
-    for sid in stage_ids(cfg):
-        if (d / make_edit.CUT_FOLDER / "videos" / f"stage_{sid}.mp4").is_file() or _has(d, clips, sid, "clip"):
+    def clip_folder(sid):
+        return make_edit.CUT_FOLDER if (d / make_edit.CUT_FOLDER / "videos" / f"stage_{sid}.mp4").is_file() else clips
+    done = {s.get("id", pos): set(s.get("done") or []) for pos, s in enumerate(cfg["stages"], 1)}
+    approved = [sid for sid in stage_ids(cfg) if _has(d, clip_folder(sid), sid, "clip") and f"{clip_folder(sid)}/videos" in done[sid]]
+    timeline = [{"stage": sid, "as": "clip"} for sid in approved]  # the approved clips, when there are any
+    for sid in [] if approved else stage_ids(cfg):  # else everything: each stage's clip, else its still
+        if _has(d, clip_folder(sid), sid, "clip"):
             timeline.append({"stage": sid, "as": "clip"})
         elif _has(d, stills, sid, "still"):
             timeline.append({"stage": sid, "as": "still"})

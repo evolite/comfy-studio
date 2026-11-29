@@ -31,6 +31,20 @@ function approvalKey(e: PlanEntry): string {
   return e.as === "clip" ? clipKey(folder) : folder;
 }
 
+/** The folder a stage's clip plays from: its cut (the Board's Cut phase) when it was trimmed, else the source folder. */
+const clipFolderOf = (p: Project, spec: EditSpec, id: number) => (p.folders.cut?.clips?.[id] ? "cut" : spec.source.clips);
+
+/** Every stage, in project order, whose clip is ✓'d on the Board where it plays from (its cut, else the source folder). */
+function approvedClips(p: Project, spec: EditSpec): EditEntry[] {
+  return p.config.stages.filter((s) => hasClip(p, spec, s.id) && doneIn(s, clipKey(clipFolderOf(p, spec, s.id))))
+    .map((s) => ({ stage: s.id, as: "clip" as const, ...(spec.timeline.find((e) => e.stage === s.id && e.mute) ? { mute: true } : {}) }));
+}
+
+/** Every stage in project order as its clip, else its still. */
+function everything(p: Project, spec: EditSpec): EditEntry[] {
+  return p.config.stages.flatMap((s): EditEntry[] => (hasClip(p, spec, s.id) ? [{ stage: s.id, as: "clip" }] : hasStill(p, spec, s.id) ? [{ stage: s.id, as: "still" }] : []));
+}
+
 /** The music block a project gets when music is switched on: the house track from its start, coming in with the first shot. */
 const newMusic = (beats: string) => ({ beats, track: null, start: null, in_at: 0, volume: 1, duck: 0, ambient: false });
 
@@ -317,6 +331,11 @@ export default function Compose({ name }: { readonly name: string }) {
   const { editJob, last, elapsed } = useEditJob(jobs, name, synced);
   if (!p || !spec) return <div className="page">loading…</div>;
   const edits: EditFile[] = p.edits ?? [];
+  const setTimeline = (tl: EditEntry[]) => {
+    if (!tl.length) return setMsg("nothing to fill with: no stage has an approved clip in this folder (✓ them in the Board's Animate phase)");
+    change({ ...spec, timeline: tl, music: spec.music && { ...spec.music, in_at: Math.min(spec.music.in_at, tl.length - 1) } });
+    setSel(null);
+  };
   const add = (id: number, as: "clip" | "still") => change({ ...spec, timeline: [...spec.timeline, { stage: id, as }] });
   const render = async () => {
     await flush();
@@ -331,7 +350,12 @@ export default function Compose({ name }: { readonly name: string }) {
       <MusicCard name={name} p={p} spec={spec} plan={plan} onChange={change} />
 
       <section className="card cmp-card">
-        <div className="cmp-head"><h3>Timeline</h3><span className="dim">every shot as long as it plays · drag to reorder · drag ♪ in to where the song starts</span></div>
+        <div className="cmp-head"><h3>Timeline</h3><span className="dim">every shot as long as it plays · drag to reorder · drag ♪ in to where the song starts</span>
+          <span className="spacer" />
+          <span className="dim">fill with</span>
+          <button className="btn sm" title="every stage whose clip is ✓'d on the Board (Animate phase), in project order; no stills" onClick={() => setTimeline(approvedClips(p, spec))}>approved clips</button>
+          <button className="btn sm" title="every stage in project order: its clip, else its still" onClick={() => setTimeline(everything(p, spec))}>everything</button>
+        </div>
         {planErr && <div className="afnote warn">{planErr}</div>}
         {plan && spec.timeline.length > 0 && <EditTimeline name={name} p={p} spec={spec} plan={plan} selected={sel} onSelect={setSel} onChange={change} />}
         {spec.timeline.length === 0 && <div className="dim cmp-empty">the timeline is empty: add stages below</div>}
