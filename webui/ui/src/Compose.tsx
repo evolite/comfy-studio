@@ -264,6 +264,7 @@ function StyleCard({ p, spec, onChange }: { readonly p: Project; readonly spec: 
   const synced = !!spec.music && spec.sync;
   const pol = spec.polaroid;
   const setPunch = (patch: Partial<EditSpec["punch"]>) => onChange({ ...spec, punch: { ...spec.punch, ...patch } });
+  const setHand = (patch: Partial<EditSpec["handheld"]>) => onChange({ ...spec, handheld: { ...spec.handheld, ...patch } });
   const setPol = (patch: Partial<EditSpec["polaroid"]>) => onChange({ ...spec, polaroid: { ...pol, ...patch } });
   const stills = Object.keys(p.folders[spec.source.stills]?.stills ?? {}).map(Number).sort((a, b) => a - b);
   const toggle = (id: number) => setPol({ collage: pol.collage.includes(id) ? pol.collage.filter((x) => x !== id) : [...pol.collage, id] });
@@ -286,6 +287,8 @@ function StyleCard({ p, spec, onChange }: { readonly p: Project; readonly spec: 
           <select value={spec.frame} onChange={(e) => onChange({ ...spec, frame: e.target.value })}>
             {FRAMES.map((f) => <option key={f} value={f}>{f === "auto" ? "auto (first shot)" : f}</option>)}
           </select></label>
+        <label className="chk inline" title="a natural handheld camera on every shot: slow sway, a little wobble and roll"><input type="checkbox" checked={spec.handheld.on} onChange={(e) => setHand({ on: e.target.checked })} /> handheld</label>
+        {spec.handheld.on && <Num label="handheld ×" value={spec.handheld.amount} def={1} min={0.2} max={3} onChange={(v) => setHand({ amount: v })} />}
         {synced && <label className="chk inline" title="every nth beat inside a shot snaps the zoom in (then out) on the shot's focus"><input type="checkbox" checked={spec.punch.on} onChange={(e) => setPunch({ on: e.target.checked })} /> beat punch</label>}
         {synced && spec.punch.on && <>
           <Num label="every (beats)" value={spec.punch.every} def={2} step={1} min={1} max={16} onChange={(v) => setPunch({ every: v })} />

@@ -822,7 +822,8 @@ def validated_edit(name, spec) -> dict:
     if t["type"] not in make_edit.TRANSITIONS:
         raise ApiError(f"transition must be one of {', '.join(make_edit.TRANSITIONS)}")
     pol = {**make_edit.DEFAULTS["polaroid"], **(spec.get("polaroid") or {})}
-    punch = make_edit.full_spec(spec)["punch"]  # an old saved "zoom" reads as the punch
+    full = make_edit.full_spec(spec)
+    punch, hand = full["punch"], full["handheld"]  # an old saved "zoom" reads as the punch
     ids = set(stage_ids(cfg))
     if any(int(s) not in ids for s in pol["collage"] or []):
         raise ApiError("the collage names a stage that isn't in the project")
@@ -839,6 +840,7 @@ def validated_edit(name, spec) -> dict:
         "frame": _frame(spec.get("frame") or "auto"),
         "punch": {"on": bool(punch["on"]), "every": int(_num(punch["every"], 1, 16, "punch every")),
                   "zoom": _num(punch["zoom"], 1, 2.5, "punch zoom")},
+        "handheld": {"on": bool(hand["on"]), "amount": _num(hand["amount"], 0.2, 3, "handheld amount")},
         "polaroid": {"on": bool(pol["on"]), "collage": [int(s) for s in pol["collage"] or []],
                      "size": int(_num(pol["size"], 300, 1080, "card size")) if pol.get("size") not in (None, "") else None,
                      "beats": int(_num(pol["beats"] or 2, 1, 16, "beats per card")), "sounds": bool(pol["sounds"]),

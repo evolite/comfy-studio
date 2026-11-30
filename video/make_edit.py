@@ -24,6 +24,8 @@ The spec (every key optional; DEFAULTS fills the rest):
     transition  {"type": one of TRANSITIONS ("cut" = hard cuts), "seconds"}: how entries join when the edit isn't synced.
     clip_volume, fade_in, fade_out, still_seconds (an unsynced still's hold),
     frame       "auto" (the first shot's proportions, 1080 wide) or one of FRAMES ("9:16", "4:5", "1:1", "16:9").
+    handheld    {"on", "amount"}: a natural handheld camera on every shot (slow sway, a little wobble and roll, different
+                per shot); amount scales it (1 = subtle).
     punch       {"on", "every": n, "zoom"}: synced, every nth beat inside a shot (not a pan or a float: those show the whole
                 picture) snaps the zoom in to `zoom` (with a flare),
                 the next one back out, and so on: a punch only reads inside a shot that keeps playing, never at its cut.
@@ -91,6 +93,12 @@ MISFIT = 1.5  # a shot whose aspect is this far from the frame's (either way) ge
 PUNCH_OVER, PUNCH_SETTLE = 0.12, 6  # a punch snaps this much past its zoom and settles onto it over these frames
 CARD = 0.94  # a floating shot's share of the frame's width/height
 PAN_SPEED = 0.12  # a pan's steady speed, in frame widths (heights, for a tilt) per second
+# handheld at amount 1: sway (share of the frame's width) and roll (radians) as sums of a few incommensurate sines (Hz, weight),
+# so the motion never visibly repeats; OVERSCAN = how much each frame is enlarged so the sway never shows an edge
+HANDHELD_SWAY, HANDHELD_ROLL, HANDHELD_OVERSCAN = 0.008, 0.003, 0.035
+HANDHELD_X = ((0.31, 0.6), (0.83, 0.3), (2.3, 0.1))
+HANDHELD_Y = ((0.23, 0.55), (0.71, 0.35), (1.9, 0.1))
+HANDHELD_R = ((0.17, 0.7), (0.57, 0.3))
 
 
 @dataclass
@@ -109,6 +117,7 @@ class Cut:
     punches: tuple = ()   # frames inside the shot where the beat punch snaps (in, out, in, ...)
     punch_zoom: float = 1.3
     pop: int | None = None  # breakout: the frame the floating card snaps to fill
+    handheld: float = 0.0  # the handheld camera's amount (0 = a locked-off camera)
 
 def durations_to_frame_counts(durations):
     """Integer frame counts from CUMULATIVE frame boundaries, not per-clip
@@ -336,6 +345,22 @@ def _framing(cut) -> str:
             f"[ff]{_fill(cut)}[ffill];[ffloat][ffill]overlay=0:0:enable='gte(n\\,{cut.pop})'")
 
 
+def _handheld(cut) -> list:
+    """A handheld camera over the framed shot: enlarge it by HANDHELD_OVERSCAN, roll it a little, then crop the frame back out
+    with a drifting offset. Each shot gets its own phases (from its timeline position), so cuts don't repeat the same move."""
+    if cut.handheld <= 0:
+        return []
+    rng = np.random.default_rng(1000 + cut.seg)
+    def wave(parts, amp):
+        return "+".join(f"{amp * w:.5f}*sin(2*PI*({f}*n/{FPS}+{rng.random():.3f}))" for f, w in parts)
+    a = cut.handheld
+    ow, oh = 2 * round(WIDTH * (1 + HANDHELD_OVERSCAN * a) / 2), 2 * round(HEIGHT * (1 + HANDHELD_OVERSCAN * a) / 2)
+    sway = HANDHELD_SWAY * a * WIDTH
+    return [f"scale={ow}:{oh}:flags=bicubic",
+            f"rotate=a='{wave(HANDHELD_R, HANDHELD_ROLL * a)}':fillcolor=black",
+            f"crop={WIDTH}:{HEIGHT}:'(iw-ow)/2+{wave(HANDHELD_X, sway)}':'(ih-oh)/2+{wave(HANDHELD_Y, sway)}'"]
+
+
 def _flare(cut) -> list:
     """Motion-blur streak + chromatic-aberration burst at a beat cut and the breakout's pop; a punch gets only the aberration
     (the blur switching off a few frames after the snap read as a second jolt). The streak is a horizontal avgblur, frame by
@@ -356,6 +381,7 @@ def cut_filters(cut):
         # If the clip runs out, hold its last frame: -frames:v is only a max, and a short shot would push every later cut off the beat.
         "tpad=stop_mode=clone:stop_duration=10",
         _framing(cut),
+        *_handheld(cut),
         "setsar=1",
         "eq=saturation=1.08:contrast=1.04:brightness=0.035:gamma=1.08",  # warm, rich grade; gamma/brightness lift keep it from reading dark
         "colorbalance=rm=0.025:gm=0.0:bm=-0.03:rs=0.015:bs=-0.015",
@@ -687,6 +713,7 @@ def scenario_mux(cut_paths, cuts, t_frames, transition, out_path, muted=(), clip
 DEFAULTS = {"timeline": [], "source": {"clips": "interp", "stills": "hires"}, "music": None, "sync": True,
             "transition": {"type": "fade", "seconds": 0.6}, "clip_volume": 1.0, "fade_in": 0.0, "fade_out": FADE_OUT,
             "still_seconds": STILL_SECONDS, "frame": "auto", "punch": {"on": False, "every": 2, "zoom": 1.3},
+            "handheld": {"on": False, "amount": 1.0},
             "polaroid": {"on": False, "collage": [], "size": None, "beats": 2, "sounds": False, "sound_volume": 0.8}}
 MUSIC_DEFAULTS = {"beats": config.DEFAULT_BEATS, "track": None, "start": None, "in_at": 0, "volume": 1.0, "duck": 0.0,
                   "ambient": False}
@@ -697,7 +724,7 @@ def full_spec(spec: dict | None) -> dict:
     """The spec with every missing key at its default (nested blocks merged key by key)."""
     spec = spec or {}
     out = {**DEFAULTS, **{k: v for k, v in spec.items() if v is not None or k == "music"}}
-    for k in ("source", "transition", "polaroid", "punch"):
+    for k in ("source", "transition", "polaroid", "punch", "handheld"):
         out[k] = {**DEFAULTS[k], **(spec.get(k) or {})}
     if out.pop("zoom", None) and not spec.get("punch"):  # the old stills-only punch-in
         out["punch"] = {**DEFAULTS["punch"], "on": True, "zoom": float(spec["zoom"])}
@@ -839,13 +866,14 @@ def default_fit(shape, frame) -> str:
 def _cuts(spec, files, frames, stretches, flares, frame, inside) -> list:
     """One Cut per entry with its fit and focus; inside[i] = the beat frames within entry i (None: not on the beat), which fire a
     breakout's pop (its first) and the punches (every nth of the rest). Stills drift, alternating in and out."""
-    cuts, punch = [], spec["punch"]
+    cuts, punch, hand = [], spec["punch"], spec["handheld"]
     for i, (e, f) in enumerate(zip(spec["timeline"], files)):
         shape, beats, focus = source_size(f), inside[i], e.get("focus") or {}
         c = Cut(f, frames[i], direction="in" if i % 2 == 0 else "out", stretch=stretches[i], seg=i, flare=flares[i],
                 stage=int(e["stage"]), mute=bool(e.get("mute")), shape=shape,
                 fit=e.get("fit") or default_fit(shape, frame),
-                focus=(float(focus.get("x", FOCUS[0])), float(focus.get("y", FOCUS[1]))), punch_zoom=float(punch["zoom"]))
+                focus=(float(focus.get("x", FOCUS[0])), float(focus.get("y", FOCUS[1]))), punch_zoom=float(punch["zoom"]),
+                handheld=float(hand["amount"]) if hand["on"] else 0.0)
         rest = list(beats or [])
         if c.fit == "breakout":
             c.pop = rest.pop(0) if rest else frames[i] // 2

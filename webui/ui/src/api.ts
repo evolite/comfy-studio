@@ -22,7 +22,7 @@ export type EditMusic = { beats: string; track: string | null; start?: number | 
 export type EditSpec = {
   timeline: EditEntry[]; source: { clips: string; stills: string }; music: EditMusic | null; sync: boolean;
   transition: { type: string; seconds: number }; clip_volume: number; fade_in: number; fade_out: number; still_seconds: number;
-  frame: string; punch: { on: boolean; every: number; zoom: number };
+  frame: string; punch: { on: boolean; every: number; zoom: number }; handheld: { on: boolean; amount: number };
   polaroid: { on: boolean; collage: number[]; size: number | null; beats: number; sounds: boolean; sound_volume: number };
 };
 /** The edit's timing (make_edit.plan_edit): `snap` = how a synced clip met its beat (retimed, cut on a beat, or slowed to one). */
