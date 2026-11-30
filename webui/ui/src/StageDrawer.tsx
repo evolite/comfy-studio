@@ -5,6 +5,7 @@ import { useLoras, useProject, useRegistry, useVoices } from "./hooks";
 import { SampleButton } from "./Voices";
 import MusicPicker, { fitLabel, useFit, beatLabel } from "./Music";
 import { RefChip, saveStateClass } from "./controls";
+import { ASPECTS } from "./settingsSchema";
 
 /** A typed strength; blank = back to the default when it has one, else forced off. */
 function strengthOf(raw: string, e?: LoraEntry): number | null {
@@ -257,6 +258,12 @@ export default function StageDrawer({ project, stage, stages, onClose, onNav, in
       <div className="row">
         <label className="field"><span>seed</span>
           <input type="number" value={draft.seed ?? ""} onChange={(e) => set("seed", e.target.value ? Number(e.target.value) : null)} />
+        </label>
+        <label className="field" title="image shape for this stage; project = the project setting"><span>shape</span>
+          <select value={(draft.aspect_ratio as string | undefined) ?? ""} onChange={(e) => set("aspect_ratio", e.target.value || null)}>
+            <option value="">project ({(projCfg?.settings?.aspect_ratio as string | undefined)?.split(" ")[0] ?? "default"})</option>
+            {ASPECTS.map((a) => <option key={a} value={a}>{a}</option>)}
+          </select>
         </label>
       </div>
       <details className="fold" title="per-stage overrides; blank = project setting">
