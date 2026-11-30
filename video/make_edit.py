@@ -808,7 +808,7 @@ def _synced_bounds(lengths, kinds, beats_of, in_at, grid) -> tuple:
 
 def music_filter(music) -> str:
     """The music's own chain: the ambient speaker sound and its level."""
-    vol = float(music.get("volume") or 1.0)
+    vol = float(1.0 if music.get("volume") is None else music["volume"])  # 0 = silent: the beats still cut
     return ",".join(([AMBIENT_MUSIC] if music.get("ambient") else []) + ([f"volume={vol}"] if vol != 1 else []))
 
 
