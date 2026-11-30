@@ -611,16 +611,31 @@ def project_spec(d) -> dict:
     return full_spec(json.loads((Path(d) / "project.json").read_text()).get("edit"))
 
 
+def fresh_cut(d, n) -> Path | None:
+    """cut/videos/stage_N.mp4 unless the clip it was cut from (cut/_debug/stage_N/source.json) has been re-made since: a trim of
+    an older animate would replay that older clip."""
+    cut = Path(d) / CUT_FOLDER / "videos" / f"stage_{n}.mp4"
+    if not cut.is_file():
+        return None
+    try:
+        folder = json.loads((Path(d) / CUT_FOLDER / "_debug" / f"stage_{n}" / "source.json").read_text())["folder"]
+        src = Path(d) / folder / "videos" / f"stage_{n}.mp4"
+    except (OSError, ValueError, KeyError):
+        return cut
+    return None if src.is_file() and src.stat().st_mtime > cut.stat().st_mtime + 1 else cut
+
+
 def source_file(d, spec, entry) -> Path:
-    """The file an entry plays: a still from source.stills; a clip from cut/ when the stage was trimmed, else source.clips."""
+    """The file an entry plays: a still from source.stills; a clip from cut/ when the stage was trimmed (and the trim is of its
+    current clip), else source.clips."""
     n, d = int(entry["stage"]), Path(d)
     if entry.get("as") == "still":
         f = d / spec["source"]["stills"] / f"stage_{n}.png"
         if not f.is_file():
             raise FileNotFoundError(f"stage {n} has no still in {spec['source']['stills']}/")
         return f
-    cut = d / CUT_FOLDER / "videos" / f"stage_{n}.mp4"
-    if cut.is_file():
+    cut = fresh_cut(d, n)
+    if cut:
         return cut
     f = d / spec["source"]["clips"] / "videos" / f"stage_{n}.mp4"
     if not f.is_file():

@@ -32,7 +32,9 @@ function approvalKey(e: PlanEntry): string {
 }
 
 /** The folder a stage's clip plays from: its cut (the Board's Cut phase) when it was trimmed, else the source folder. */
-const clipFolderOf = (p: Project, spec: EditSpec, id: number) => (p.folders.cut?.clips?.[id] ? "cut" : spec.source.clips);
+/** Where a stage's clip plays from: its cut, unless that trim is of an older animate (stale), else the source folder. */
+const clipFolderOf = (p: Project, spec: EditSpec, id: number) =>
+  (p.folders.cut?.clips?.[id] && !p.folders.cut.stale_clips?.map(Number).includes(id) ? "cut" : spec.source.clips);
 
 /** Every stage, in project order, whose clip is ✓'d on the Board where it plays from (its cut, else the source folder). */
 function approvedClips(p: Project, spec: EditSpec): EditEntry[] {

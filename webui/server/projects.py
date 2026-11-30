@@ -193,9 +193,13 @@ def stale_sources(d, folder, stills):
 
 def stale_clips(d, folder, fs):
     """Stage ids whose clip is older than the still it was animated from: the folder's own (animate reads <folder>/stage_N.png),
-    or for interp/ the still of the folder named in interp/_debug/stage_N/source.json."""
+    or for interp/ the still of the folder named in interp/_debug/stage_N/source.json; for cut/, a trim older than its source clip."""
     out = []
     for sid, clip in fs[folder]["clips"].items():
+        if folder == make_edit.CUT_FOLDER:  # a trim is stale once the clip it was cut from is re-made
+            if not make_edit.fresh_cut(d, sid):
+                out.append(sid)
+            continue
         if folder == interpolate.FOLDER:
             try:
                 src = json.loads((d / folder / "_debug" / f"stage_{sid}" / "source.json").read_text()).get("folder", "")
@@ -719,7 +723,7 @@ def _first_spec(d, cfg) -> dict:
     clips = max(CLIP_FOLDERS, key=lambda f: (count(f, "clip"), f == "interp"))
     stills = max(STILL_FOLDERS, key=lambda f: (count(f, "still"), -STILL_FOLDERS.index(f)))
     def clip_folder(sid):
-        return make_edit.CUT_FOLDER if (d / make_edit.CUT_FOLDER / "videos" / f"stage_{sid}.mp4").is_file() else clips
+        return make_edit.CUT_FOLDER if make_edit.fresh_cut(d, sid) else clips
     done = {s.get("id", pos): set(s.get("done") or []) for pos, s in enumerate(cfg["stages"], 1)}
     approved = [sid for sid in stage_ids(cfg) if _has(d, clip_folder(sid), sid, "clip") and f"{clip_folder(sid)}/videos" in done[sid]]
     timeline = [{"stage": sid, "as": "clip"} for sid in approved]  # the approved clips, when there are any
