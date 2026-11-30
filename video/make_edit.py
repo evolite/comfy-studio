@@ -10,10 +10,10 @@ whole clips and stills, the music over them, and how they join.
 The spec (every key optional; DEFAULTS fills the rest):
     timeline    [{"stage": N, "as": "clip"|"still", "mute": bool, "beats": n (a still, synced), "fit", "focus": {"x", "y"}}, ...]:
                 play order, repeats ok. fit = how the shot sits in the frame (FITS): "fill" crops it to fill around its focus,
-                "pan" travels the crop across it edge to edge (ending on the focus's side), "float" shows it whole as a card over its own blur,
-                "breakout" floats it, then snaps to fill on its next beat (unsynced: halfway) and pans across from there. Default: fill, or for a shot
-                whose shape is far from the frame's (16:9 in 9:16), breakout when synced, else pan. focus 0-1, default the
-                middle, a bit above centre.
+                "pan" drifts the crop slowly left to right across it (top to bottom for a tall shot), centred on the
+                focus, "float" shows it whole as a card over its own blur, "breakout" floats it, then snaps to fill on its
+                next beat (unsynced: halfway) and pans from there. Default: fill, or a pan for a shot whose shape is far
+                from the frame's (16:9 in 9:16). focus 0-1, default the middle, a bit above centre.
                 A clip is <project>/cut/videos/stage_N.mp4 when the stage was trimmed in the board's Cut phase, else
                 <source.clips>/videos/stage_N.mp4; a still is <source.stills>/stage_N.png.
     source      {"clips": "interp", "stills": "hires"}: the folders those come from.
@@ -24,7 +24,8 @@ The spec (every key optional; DEFAULTS fills the rest):
     transition  {"type": one of TRANSITIONS ("cut" = hard cuts), "seconds"}: how entries join when the edit isn't synced.
     clip_volume, fade_in, fade_out, still_seconds (an unsynced still's hold),
     frame       "auto" (the first shot's proportions, 1080 wide) or one of FRAMES ("9:16", "4:5", "1:1", "16:9").
-    punch       {"on", "every": n, "zoom"}: synced, every nth beat inside a shot snaps the zoom in to `zoom` (with a flare),
+    punch       {"on", "every": n, "zoom"}: synced, every nth beat inside a shot (not a pan or a float: those show the whole
+                picture) snaps the zoom in to `zoom` (with a flare),
                 the next one back out, and so on: a punch only reads inside a shot that keeps playing, never at its cut.
     polaroid    {"on": stills as Instax cards, "collage": [stage ids] = the outro pile, "size": card px, "beats": beats between
                 landings, "sounds": camera sounds at impacts, "sound_volume"}.
@@ -89,6 +90,7 @@ FOCUS = (0.5, 0.45)  # a shot's default focus (x, y): the middle, a bit above ce
 MISFIT = 1.5  # a shot whose aspect is this far from the frame's (either way) gets the cross-shape default fit
 PUNCH_OVER, PUNCH_SETTLE = 0.12, 6  # a punch snaps this much past its zoom and settles onto it over these frames
 CARD = 0.94  # a floating shot's share of the frame's width/height
+PAN_SPEED = 0.12  # a pan's steady speed, in frame widths (heights, for a tilt) per second
 
 
 @dataclass
@@ -279,10 +281,16 @@ def _cover(w, h) -> str:
     return f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos"
 
 
+def _pan_from(centre, span, travel) -> float:
+    """Where a pan of `travel` px starts so it runs centred on the focus (centre = the crop's offset there), inside 0..span."""
+    travel = min(travel, span)
+    return min(max(centre - travel / 2, 0), span - travel)
+
+
 def _fill(cut) -> str:
     """The shot cropped to fill the frame. Moving (a pan, a zoom) it works on a frame SUPERSAMPLE x larger so the crop window's
-    whole-pixel steps don't crawl. A pan (and a breakout, once it pops) travels the whole width (or height), edge to edge, eased,
-    ending on the focus's side (a centred focus: left to right on even shots, right to left on odd ones)."""
+    whole-pixel steps don't crawl. A pan (and a breakout, once it pops) travels left to right (a tall shot: top to bottom) at
+    a steady PAN_SPEED, centred on the focus, so short and long shots drift alike."""
     zoom = _zoom(cut)
     pans = cut.fit in ("pan", "breakout")
     if not pans and not zoom:
@@ -295,15 +303,15 @@ def _fill(cut) -> str:
     ys = f"{int(y)}"
     if pans:
         start = cut.pop or 0
-        e = f"clip((n-{start})/{max(cut.frames - 1 - start, 1)}\\,0\\,1)"
-        ease = f"{e}*{e}*(3-2*{e})"
-        rightward = cut.focus[0] > 0.5 or (cut.focus[0] == 0.5 and cut.direction == "in")
-        if sw - w > sh - h:  # a wide shot pans sideways, a tall one (in a wide frame) tilts
-            a, b = (0, sw - w) if rightward else (sw - w, 0)
-            xs, cx = f"'{a:.1f}+({b - a:.1f})*{ease}'", 0.5
+        frames = max(cut.frames - 1 - start, 1)
+        e = f"clip((n-{start})/{frames}\\,0\\,1)"
+        travel = PAN_SPEED * w * frames / FPS  # supersampled px
+        if sw - w > sh - h:  # a wide shot pans left to right, a tall one (in a wide frame) tilts top to bottom
+            a = _pan_from(cut.focus[0] * sw - w / 2, sw - w, travel)
+            xs, cx = f"'{a:.1f}+{min(travel, sw - w):.1f}*{e}'", 0.5
         else:
-            a, b = (0, sh - h) if cut.focus[1] > 0.5 else (sh - h, 0)
-            ys, cy = f"'{a:.1f}+({b - a:.1f})*{ease}'", 0.5
+            a = _pan_from(cut.focus[1] * sh - h / 2, sh - h, travel)
+            ys, cy = f"'{a:.1f}+{min(travel, sh - h):.1f}*{e}'", 0.5
     chain = f"{_cover(w, h)},crop={w}:{h}:{xs}:{ys}"
     if not zoom:
         return f"{chain},scale={WIDTH}:{HEIGHT}:flags=lanczos"
@@ -822,12 +830,10 @@ def music_filter(music) -> str:
     return ",".join(([AMBIENT_MUSIC] if music.get("ambient") else []) + ([f"volume={vol}"] if vol != 1 else []))
 
 
-def default_fit(shape, frame, on_beats) -> str:
-    """fill, unless the shot's shape is far from the frame's: then a breakout on the beat, or a pan."""
+def default_fit(shape, frame) -> str:
+    """fill, unless the shot's shape is far from the frame's: then a slow pan across it."""
     r = (shape[0] / shape[1]) / (frame[0] / frame[1])
-    if max(r, 1 / r) < MISFIT:
-        return "fill"
-    return "breakout" if on_beats else "pan"
+    return "fill" if max(r, 1 / r) < MISFIT else "pan"
 
 
 def _cuts(spec, files, frames, stretches, flares, frame, inside) -> list:
@@ -838,12 +844,12 @@ def _cuts(spec, files, frames, stretches, flares, frame, inside) -> list:
         shape, beats, focus = source_size(f), inside[i], e.get("focus") or {}
         c = Cut(f, frames[i], direction="in" if i % 2 == 0 else "out", stretch=stretches[i], seg=i, flare=flares[i],
                 stage=int(e["stage"]), mute=bool(e.get("mute")), shape=shape,
-                fit=e.get("fit") or default_fit(shape, frame, beats is not None),
+                fit=e.get("fit") or default_fit(shape, frame),
                 focus=(float(focus.get("x", FOCUS[0])), float(focus.get("y", FOCUS[1]))), punch_zoom=float(punch["zoom"]))
         rest = list(beats or [])
         if c.fit == "breakout":
             c.pop = rest.pop(0) if rest else frames[i] // 2
-        if punch["on"] and rest and c.fit != "float":  # a floating card stays put
+        if punch["on"] and rest and c.fit not in ("float", "pan"):  # a card and a pan show the whole picture: no zoom into it
             every = max(1, int(punch["every"]))
             c.punches = tuple(rest[every - 1::every])
         cuts.append(c)

@@ -17,7 +17,7 @@ const isActive = (j: Job) => ["running", "queued"].includes(j.status);
 const FRAMES = ["auto", "9:16", "4:5", "1:1", "16:9"];  // make_edit.FRAMES (+ auto: the first shot's shape)
 const FITS: Record<Fit, string> = {
   fill: "crop to fill the frame around the focus",
-  pan: "the crop travels across the whole shot, ending on the focus's side",
+  pan: "the crop drifts slowly left to right across the shot, centred on the focus",
   float: "the whole shot as a card over its own blur",
   breakout: "floats, then snaps to fill on its next beat (unsynced: halfway) and pans across",
 };
