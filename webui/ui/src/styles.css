@@ -511,4 +511,7 @@ button.msg.toast { position:fixed; left:50%; bottom:16px; transform:translateX(-
 .etl-beats i.bar { top:0; height:12px; opacity:1; background:var(--fg); }
 .inspector .insp-body { display:flex; gap:14px; align-items:flex-start; } .insp-media { width:180px; max-height:270px; object-fit:contain; background:#000; border-radius:6px; }
 .insp-ctl { display:flex; flex-direction:column; gap:8px; flex:1; min-width:0; } .addpair { display:inline-flex; gap:2px; }
-@media (max-width:640px) { .inspector .insp-body { flex-direction:column; } .insp-media { width:100%; } }
+.focus-wrap { position:relative; flex:none; width:180px; } .focus-wrap .insp-media { display:block; width:100%; height:auto; max-height:none; }
+.focus-pad { position:absolute; inset:0; pointer-events:none; } .focus-pad.picking { pointer-events:auto; cursor:crosshair; outline:2px solid var(--accent); border-radius:6px; }
+.focus-dot { position:absolute; width:14px; height:14px; margin:-7px 0 0 -7px; border-radius:50%; border:2px solid #fff; background:var(--accent); box-shadow:0 0 0 1px #000; }
+@media (max-width:640px) { .inspector .insp-body { flex-direction:column; } .insp-media, .focus-wrap { width:100%; } }

@@ -779,6 +779,12 @@ def _validated_timeline(cfg, timeline) -> list:
             item["mute"] = True
         if e.get("beats") not in (None, ""):
             item["beats"] = int(_num(e["beats"], 1, 64, "a still's beats"))
+        if e.get("fit"):
+            if e["fit"] not in make_edit.FITS:
+                raise ApiError(f"fit must be one of {', '.join(make_edit.FITS)}")
+            item["fit"] = e["fit"]
+        if e.get("focus"):
+            item["focus"] = {k: round(_num(e["focus"].get(k, d), 0, 1, "focus"), 3) for k, d in zip("xy", make_edit.FOCUS)}
         out.append(item)
     return out
 
@@ -801,6 +807,12 @@ def _validated_music(music, n) -> dict | None:
     return out
 
 
+def _frame(frame) -> str:
+    if frame != "auto" and frame not in make_edit.FRAMES:
+        raise ApiError(f"frame must be auto or one of {', '.join(make_edit.FRAMES)}")
+    return frame
+
+
 def validated_edit(name, spec) -> dict:
     """The spec as saved: known keys only, numbers coerced and in range, folders/stages/files checked."""
     d, cfg = project_dir(name), load(name)
@@ -810,6 +822,7 @@ def validated_edit(name, spec) -> dict:
     if t["type"] not in make_edit.TRANSITIONS:
         raise ApiError(f"transition must be one of {', '.join(make_edit.TRANSITIONS)}")
     pol = {**make_edit.DEFAULTS["polaroid"], **(spec.get("polaroid") or {})}
+    punch = make_edit.full_spec(spec)["punch"]  # an old saved "zoom" reads as the punch
     ids = set(stage_ids(cfg))
     if any(int(s) not in ids for s in pol["collage"] or []):
         raise ApiError("the collage names a stage that isn't in the project")
@@ -823,7 +836,9 @@ def validated_edit(name, spec) -> dict:
         "fade_in": _num(spec.get("fade_in", 0.0), 0, 30, "fade-in"),
         "fade_out": _num(spec.get("fade_out", make_edit.FADE_OUT), 0, 30, "fade-out"),
         "still_seconds": _num(spec.get("still_seconds", make_edit.STILL_SECONDS), 0.5, 30, "a still's seconds"),
-        "zoom": _num(spec["zoom"], 1, 3, "zoom") if spec.get("zoom") not in (None, "", False) else None,
+        "frame": _frame(spec.get("frame") or "auto"),
+        "punch": {"on": bool(punch["on"]), "every": int(_num(punch["every"], 1, 16, "punch every")),
+                  "zoom": _num(punch["zoom"], 1, 2.5, "punch zoom")},
         "polaroid": {"on": bool(pol["on"]), "collage": [int(s) for s in pol["collage"] or []],
                      "size": int(_num(pol["size"], 300, 1080, "card size")) if pol.get("size") not in (None, "") else None,
                      "beats": int(_num(pol["beats"] or 2, 1, 16, "beats per card")), "sounds": bool(pol["sounds"]),

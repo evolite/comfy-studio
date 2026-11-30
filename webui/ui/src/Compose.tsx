@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { api, clipKey, doneIn, type EditEntry, type EditPlan, type EditSpec, type Job, type PlanEntry, type Project, stepsLine, usd } from "./api";
+import { api, clipKey, doneIn, type EditEntry, type EditPlan, type EditSpec, type Fit, type Job, type PlanEntry, type Project, stepsLine, usd } from "./api";
 import { hoverPlay } from "./Board";
 import EditTimeline, { entryUrl } from "./EditTimeline";
 import Lightbox from "./Lightbox";
@@ -14,6 +14,15 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const baseName = (path: string) => path.split("/").pop()!;
 const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, "0")}`;
 const isActive = (j: Job) => ["running", "queued"].includes(j.status);
+const FRAMES = ["auto", "9:16", "4:5", "1:1", "16:9"];  // make_edit.FRAMES (+ auto: the first shot's shape)
+const FITS: Record<Fit, string> = {
+  fill: "crop to fill the frame around the focus",
+  pan: "the crop travels across the shot to the focus",
+  float: "the whole shot as a card over its own blur",
+  breakout: "floats, then snaps to fill on its next beat (unsynced: halfway)",
+};
+const DEF_FOCUS = { x: 0.5, y: 0.45 };  // make_edit.FOCUS
+const orient = ([w, h]: [number, number]) => (w > h * 1.1 ? "landscape" : h > w * 1.1 ? "portrait" : "square");
 function loadJson<T>(key: string, fallback: T): T {
   try { return JSON.parse(localStorage.getItem(key) ?? "null") ?? fallback; } catch { return fallback; }
 }
@@ -171,6 +180,7 @@ function Inspector({ name, p, spec, plan, i, onChange, onSelect }: {
   readonly onChange: (s: EditSpec) => void; readonly onSelect: (i: number | null) => void;
 }) {
   const costs = useCosts(name).data;
+  const [picking, setPicking] = useState(false);
   const e = spec.timeline[i];
   const pe = plan?.entries[i];
   if (!e) return null;
@@ -200,8 +210,11 @@ function Inspector({ name, p, spec, plan, i, onChange, onSelect }: {
         <button className="btn sm" title="close" onClick={() => onSelect(null)}>✕</button>
       </div>
       <div className="insp-body">
-        {pe && (pe.as === "clip" ? <video className="insp-media" controls muted={false} preload="metadata" src={entryUrl(name, p, pe)} />
-          : <img className="insp-media" alt={`stage ${e.stage}`} src={entryUrl(name, p, pe)} />)}
+        {pe && <div className="focus-wrap">
+          {pe.as === "clip" ? <video className="insp-media" controls muted={false} preload="metadata" src={entryUrl(name, p, pe)} />
+            : <img className="insp-media" alt={`stage ${e.stage}`} src={entryUrl(name, p, pe)} />}
+          <FocusDot focus={e.focus ?? DEF_FOCUS} picking={picking} onPick={(focus) => { setE({ focus }); setPicking(false); }} />
+        </div>}
         <div className="insp-ctl">
           <div className="row wrap">
             {both && <div className="seg">{(["clip", "still"] as const).map((k) => <button key={k} className={e.as === k ? "on" : ""} onClick={() => setE({ as: k })}>{k === "clip" ? "🎞 clip" : "🖼 still"}</button>)}</div>}
@@ -214,6 +227,14 @@ function Inspector({ name, p, spec, plan, i, onChange, onSelect }: {
             <button className="btn sm" title="play it again later (a repeat)" onClick={() => onChange({ ...spec, timeline: [...spec.timeline.slice(0, i + 1), { ...e }, ...spec.timeline.slice(i + 1)] })}>duplicate</button>
             <button className="btn sm danger" onClick={remove}>drop</button>
           </div>
+          {pe && plan && <div className="row wrap">
+            <div className="seg">{(Object.keys(FITS) as Fit[]).map((f) => <button key={f} className={pe.fit === f ? "on" : ""} title={FITS[f]} onClick={() => setE({ fit: f })}>{f}</button>)}</div>
+            {e.fit && <button className="btn sm" title="the default for its shape" onClick={() => setE({ fit: undefined })}>auto</button>}
+            <button className={`btn sm${picking ? " on" : ""}`} title="click the picture where the subject is: crops, pans and punches aim there" onClick={() => setPicking(!picking)}>🎯 focus</button>
+            {e.focus && <button className="btn sm" onClick={() => setE({ focus: undefined })}>reset</button>}
+            {orient(pe.shape) !== orient(plan.frame) && <span className="dim">{orient(pe.shape)} shot in a {orient(plan.frame)} frame</span>}
+            {pe.punches.length > 0 && <span className="dim">punches at {pe.punches.map((t) => `${t.toFixed(2)}s`).join(", ")}</span>}
+          </div>}
           {e.as === "clip" && <div className="dim">trim it in the Board's Cut phase: the edit plays the cut whole</div>}
           {!approved && <div className="afnote warn">not ✓'d on the Board for {pe ? approvalKey(pe) : "this folder"}</div>}
         </div>
@@ -222,10 +243,27 @@ function Inspector({ name, p, spec, plan, i, onChange, onSelect }: {
   );
 }
 
+/** The shot's focus as a dot over its preview; while picking, a click on the picture sets it. */
+function FocusDot({ focus, picking, onPick }: {
+  readonly focus: { x: number; y: number }; readonly picking: boolean; readonly onPick: (f: { x: number; y: number }) => void;
+}) {
+  const pick = (ev: React.MouseEvent<HTMLDivElement>) => {
+    const r = ev.currentTarget.getBoundingClientRect();
+    const at = (v: number) => Math.round(Math.min(Math.max(v, 0), 1) * 1000) / 1000;
+    onPick({ x: at((ev.clientX - r.left) / r.width), y: at((ev.clientY - r.top) / r.height) });
+  };
+  return (
+    <div className={`focus-pad${picking ? " picking" : ""}`} onClick={picking ? pick : undefined}>
+      <span className="focus-dot" style={{ left: `${focus.x * 100}%`, top: `${focus.y * 100}%` }} />
+    </div>
+  );
+}
+
 /** How the edit looks between the shots and at its ends: transitions (unsynced), fades, the clips' level, stills, polaroids. */
 function StyleCard({ p, spec, onChange }: { readonly p: Project; readonly spec: EditSpec; readonly onChange: (s: EditSpec) => void }) {
   const synced = !!spec.music && spec.sync;
   const pol = spec.polaroid;
+  const setPunch = (patch: Partial<EditSpec["punch"]>) => onChange({ ...spec, punch: { ...spec.punch, ...patch } });
   const setPol = (patch: Partial<EditSpec["polaroid"]>) => onChange({ ...spec, polaroid: { ...pol, ...patch } });
   const stills = Object.keys(p.folders[spec.source.stills]?.stills ?? {}).map(Number).sort((a, b) => a - b);
   const toggle = (id: number) => setPol({ collage: pol.collage.includes(id) ? pol.collage.filter((x) => x !== id) : [...pol.collage, id] });
@@ -244,8 +282,15 @@ function StyleCard({ p, spec, onChange }: { readonly p: Project; readonly spec: 
         </>}
         <Num label="fade out (s)" value={spec.fade_out} def={0.5} max={30} onChange={(v) => onChange({ ...spec, fade_out: v })} />
         <Num label="clip sound ×" value={spec.clip_volume} def={1} max={4} onChange={(v) => onChange({ ...spec, clip_volume: v })} />
-        <label className="chk inline" title="stills punch in on a body part instead of drifting"><input type="checkbox" checked={!!spec.zoom} onChange={(e) => onChange({ ...spec, zoom: e.target.checked ? 1.5 : null })} /> stills punch in</label>
-        {!!spec.zoom && <Num label="zoom ×" value={spec.zoom} def={1.5} min={1} max={3} onChange={(v) => onChange({ ...spec, zoom: v })} />}
+        <label className="field" title="the edit's shape; a shot of another shape gets a fit (per shot: fill, pan, float, breakout)"><span>frame</span>
+          <select value={spec.frame} onChange={(e) => onChange({ ...spec, frame: e.target.value })}>
+            {FRAMES.map((f) => <option key={f} value={f}>{f === "auto" ? "auto (first shot)" : f}</option>)}
+          </select></label>
+        {synced && <label className="chk inline" title="every nth beat inside a shot snaps the zoom in (then out) on the shot's focus"><input type="checkbox" checked={spec.punch.on} onChange={(e) => setPunch({ on: e.target.checked })} /> beat punch</label>}
+        {synced && spec.punch.on && <>
+          <Num label="every (beats)" value={spec.punch.every} def={2} step={1} min={1} max={16} onChange={(v) => setPunch({ every: v })} />
+          <Num label="punch ×" value={spec.punch.zoom} def={1.3} min={1} max={2.5} onChange={(v) => setPunch({ zoom: v })} />
+        </>}
       </div>
       <details className="advanced" open={pol.on || pol.collage.length > 0}>
         <summary>Polaroid <span className="dim">{pol.on ? "stills as cards" : "off"}{pol.collage.length ? ` · collage outro of ${plural(pol.collage.length, "card")}` : ""}</span></summary>

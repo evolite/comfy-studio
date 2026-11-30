@@ -8,7 +8,12 @@ whole clips and stills, the music over them, and how they join.
 --plan prints the timing plan as JSON and renders nothing (the Compose page draws its timeline from the same plan_edit()).
 
 The spec (every key optional; DEFAULTS fills the rest):
-    timeline    [{"stage": N, "as": "clip"|"still", "mute": bool, "beats": n (a still, synced)}, ...]: play order, repeats ok.
+    timeline    [{"stage": N, "as": "clip"|"still", "mute": bool, "beats": n (a still, synced), "fit", "focus": {"x", "y"}}, ...]:
+                play order, repeats ok. fit = how the shot sits in the frame (FITS): "fill" crops it to fill around its focus,
+                "pan" travels the crop across it to the focus, "float" shows it whole as a card over its own blur,
+                "breakout" floats it, then snaps to fill on its next beat (unsynced: halfway). Default: fill, or for a shot
+                whose shape is far from the frame's (16:9 in 9:16), breakout when synced, else pan. focus 0-1, default the
+                middle, a bit above centre.
                 A clip is <project>/cut/videos/stage_N.mp4 when the stage was trimmed in the board's Cut phase, else
                 <source.clips>/videos/stage_N.mp4; a still is <source.stills>/stage_N.png.
     source      {"clips": "interp", "stills": "hires"}: the folders those come from.
@@ -17,7 +22,10 @@ The spec (every key optional; DEFAULTS fills the rest):
                 comes in at, "volume", "duck" (0-1), "ambient" (sounds like a speaker in the room)}.
     sync        true: from the music in on, every cut lands on a beat (see below); false: the music only lies over.
     transition  {"type": one of TRANSITIONS ("cut" = hard cuts), "seconds"}: how entries join when the edit isn't synced.
-    clip_volume, fade_in, fade_out, still_seconds (an unsynced still's hold), zoom (a still's punch-in, e.g. 1.5),
+    clip_volume, fade_in, fade_out, still_seconds (an unsynced still's hold),
+    frame       "auto" (the first shot's proportions, 1080 wide) or one of FRAMES ("9:16", "4:5", "1:1", "16:9").
+    punch       {"on", "every": n, "zoom"}: synced, every nth beat inside a shot snaps the zoom in to `zoom` (with a flare),
+                the next one back out, and so on: a punch only reads inside a shot that keeps playing, never at its cut.
     polaroid    {"on": stills as Instax cards, "collage": [stage ids] = the outro pile, "size": card px, "beats": beats between
                 landings, "sounds": camera sounds at impacts, "sound_volume"}.
 
@@ -30,7 +38,7 @@ music (muted per entry), retimed with the picture; the music can duck under it.
 
 Look: a warm grade, vignette and grain on every shot; synced, a motion-blur + chromatic-aberration flare on each beat cut;
 stills drift (Ken-Burns) or, as polaroids, drop in as cards. The edit is 48 fps when every clip is interpolated (interp/),
-else 30, and takes its frame from the shots' proportions (1080 wide). Output: <project>/edits/<out-name>.mp4.
+else 30. Output: <project>/edits/<out-name>.mp4.
 """
 
 import argparse
@@ -56,7 +64,8 @@ import polaroid  # noqa: E402  # video/, beside this file
 FPS = 30  # the edit's frame rate; make_edit() raises it to HI_FPS when every clip is interpolated (edit_fps)
 HI_FPS = 48  # RIFE x2 of the 24 fps i2v clips (video/interpolate.py): render at their own rate, no frame dropping
 FADE_OUT = 0.5  # seconds the music fades out over at the end of the edit (--fade-out; 0 = hard stop)
-WIDTH, HEIGHT = 1080, 1920  # the edit's frame; set_frame() keeps the width and takes the height from the shots' own proportions
+WIDTH, HEIGHT = 1080, 1920  # the edit's frame; set_frame() sets it from the plan's (frame_size)
+FRAMES = {"9:16": (1080, 1920), "4:5": (1080, 1350), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 AFMT = "aformat=sample_rates=48000:channel_layouts=stereo"  # every audio input is brought to this before mixing
 AOUT = "[aout]"  # the filter graph's final audio pad
 # --ambient-music: band-limit to a small speaker, narrow the stereo, add early room reflections, then drop the level so a
@@ -75,30 +84,29 @@ def load_beats(path):
     data = json.loads(Path(path).read_text())
     return data["beats"], data.get("start_time", data.get("drop_time"))
 
-# Crop/pan targets within the portrait frame, cycled across cuts so one clip
-# yields several distinct-feeling shots. y_center is where the zoom settles
-# (0=top, 1=bottom); x_start -> x_end is the diagonal Ken-Burns drift.
-FOCUS_PRESETS = {
-    "wide":  {"y_center": 0.50, "x_start": 0.485, "x_end": 0.515, "zoom_start": 1.02, "zoom_settle": 1.0, "zoom_max": 1.02, "zoom_out": 1.0},
-    "hips":  {"y_center": 0.78, "x_start": 0.53, "x_end": 0.47, "zoom_start": 1.05, "zoom_settle": 1.02, "zoom_max": 1.05, "zoom_out": 1.02},
-    "face":  {"y_center": 0.20, "x_start": 0.47, "x_end": 0.53, "zoom_start": 1.05, "zoom_settle": 1.02, "zoom_max": 1.05, "zoom_out": 1.02},
-    "chest": {"y_center": 0.45, "x_start": 0.53, "x_end": 0.47, "zoom_start": 1.05, "zoom_settle": 1.02, "zoom_max": 1.05, "zoom_out": 1.02},
-}
-BODY_PARTS = ["hips", "face", "chest"]  # --zoom mode: subcut targets, cycled across stages
+FITS = ("fill", "pan", "float", "breakout")
+FOCUS = (0.5, 0.45)  # a shot's default focus (x, y): the middle, a bit above centre
+MISFIT = 1.5  # a shot whose aspect is this far from the frame's (either way) gets the cross-shape default fit
+PUNCH_OVER, PUNCH_SETTLE = 0.12, 6  # a punch snaps this much past its zoom and settles onto it over these frames
+CARD = 0.94  # a floating shot's share of the frame's width/height
 
 
 @dataclass
 class Cut:
     clip: Path
     frames: int
-    focus: str = "wide"
-    direction: str = "in"
-    subcut: bool = False  # a still punched in to the spec's zoom on a body part
+    direction: str = "in"  # a still's drift: zoom in or out
     stretch: float = 1.0  # clip retime factor (>1 = slower) to fill the slot
     seg: int = 0          # the timeline entry it plays (its sound is placed per entry)
     flare: bool = False   # motion-blur + chromatic-aberration burst at the cut (a beat cut)
     stage: int = 0
     mute: bool = False
+    fit: str = "fill"     # FITS
+    focus: tuple = FOCUS
+    shape: tuple = (1, 1)  # the source's (w, h)
+    punches: tuple = ()   # frames inside the shot where the beat punch snaps (in, out, in, ...)
+    punch_zoom: float = 1.3
+    pop: int | None = None  # breakout: the frame the floating card snaps to fill
 
 def durations_to_frame_counts(durations):
     """Integer frame counts from CUMULATIVE frame boundaries, not per-clip
@@ -195,6 +203,20 @@ def clip_fps(path) -> float:
     return _fps(str(path), Path(path).stat().st_mtime)
 
 
+@lru_cache(maxsize=None)
+def _size(path: str, mtime: float) -> tuple:
+    if path.endswith(".png"):
+        from PIL import Image
+        return Image.open(path).size
+    w, h = _probe(path, "stream=width,height", "v:0").split(",")[:2]
+    return int(w), int(h)
+
+
+def source_size(path) -> tuple:
+    """A clip's or still's (w, h)."""
+    return _size(str(path), Path(path).stat().st_mtime)
+
+
 def collage_stills(folder, stages) -> list:
     """The collage's stage_N.png files from folder, in the given order."""
     files = [Path(folder) / f"stage_{n}.png" for n in stages]
@@ -204,71 +226,131 @@ def collage_stills(folder, stages) -> list:
     return files
 
 
-def build_clip(cut, out_path, punch_zoom=1.5):
+def build_clip(cut, out_path, audio=False):
+    """Render one shot to its own file (audio=True keeps the clip's sound, for the unsynced one-pass join)."""
     if POLAROID and cut.clip.suffix == ".png":
         return build_polaroid_still(cut, out_path)
-    source, filters = cut_filters(cut, punch_zoom)
-    subprocess.run(["ffmpeg", "-y", *source, "-vf", ",".join(filters),
-                    "-frames:v", str(cut.frames), "-an", "-c:v", "libx264", "-pix_fmt", "yuv420p",
-                    "-preset", "veryfast", "-threads", "2", str(out_path), "-loglevel", "error"], check=True)
+    source, graph = cut_filters(cut)
+    sound = ["-map", "0:v", "-map", "0:a", "-c:a", "aac"] if audio and cut.clip.suffix == ".mp4" and has_audio(cut.clip) else ["-an"]
+    subprocess.run(["ffmpeg", "-y", *source, "-vf", graph, "-frames:v", str(cut.frames), *sound, "-c:v", "libx264",
+                    "-pix_fmt", "yuv420p", "-preset", "veryfast", "-threads", "2", str(out_path), "-loglevel", "error"], check=True)
 
 
-def _drift(cut, punch_zoom) -> tuple:
-    """(zoom, x, y) zoompan expressions of a still's Ken-Burns drift, or its punch-in to punch_zoom on a body part."""
+def plain(cut) -> bool:
+    """A clip that only needs a static crop: it can be graded inline in the unsynced one-pass join."""
+    return cut.clip.suffix == ".mp4" and cut.fit == "fill" and not cut.punches and cut.pop is None
+
+
+def _drift(cut) -> str:
+    """A still's Ken-Burns zoom: a snap past 1.0 at the cut, a spring back, then a ramp in or out to its end so it never stops
+    before the cut, with a gentle pulse on top."""
     n = cut.frames
-    p = FOCUS_PRESETS[cut.focus]
-    if cut.subcut:
-        # Punch in: snap 10% past punch_zoom, settle onto it by frame 3, then HOLD it -- only the pan keeps moving.
-        zs = punch_zoom * 1.1
-        zoom = f"if(lte(on\\,3),{zs}-{zs - punch_zoom}*on/3,{punch_zoom})"
-    else:
-        # Hard snap past zset (frames 0-1), spring back (1-4), then a straight ramp to the target over the rest of the shot
-        # so motion never stops before the cut; a gentle pulse on top.
-        zs, zset = p["zoom_start"], p["zoom_settle"]
-        spring_end = zset + 0.03
-        target = p["zoom_max"] if cut.direction == "in" else p["zoom_out"]
-        drift = f"({spring_end}+({target}-{spring_end})*((on-4)/{max(n - 5, 1)}))"
-        base = f"if(lte(on\\,1),{zs}-{zs - zset}*on,if(lte(on\\,4),{zset}+0.01*(on-1),{drift}))"
-        zoom = f"(({base})+0.009*sin(2*PI*on/{max(n, 1)}))"
-    x_center = f"({p['x_start']}+({p['x_end']}-{p['x_start']})*(on/{max(n - 1, 1)}))"
-    y = f"min(max(({p['y_center']}*ih)-(ih/zoom/2)\\,0)\\,ih-ih/zoom)"
-    x = f"min(max(({x_center}*iw)-(iw/zoom/2)\\,0)\\,iw-iw/zoom)"
-    return zoom, x, y
+    target = 1.02 if cut.direction == "in" else 1.0
+    drift = f"(1.03+({target}-1.03)*((on-4)/{max(n - 5, 1)}))"
+    base = f"if(lte(on\\,1),1.02-0.02*on,if(lte(on\\,4),1.0+0.01*(on-1),{drift}))"
+    return f"(({base})+0.009*sin(2*PI*on/{max(n, 1)}))"
 
 
-def _scale_filters(cut, punch_zoom) -> list:
-    """The scale/crop stage: a clip fills the frame as it is; a still drifts through the supersampled zoompan chain
-    (zoompan is single-threaded, the slow part)."""
-    if cut.clip.suffix == ".mp4":
-        return [f"scale={WIDTH}:{HEIGHT}:force_original_aspect_ratio=increase:flags=lanczos", f"crop={WIDTH}:{HEIGHT}"]
-    zoom, x, y = _drift(cut, punch_zoom)
-    return [f"scale={WIDTH * SUPERSAMPLE}:{HEIGHT * SUPERSAMPLE}:force_original_aspect_ratio=increase:flags=lanczos",
-            f"crop={WIDTH * SUPERSAMPLE}:{HEIGHT * SUPERSAMPLE}",
-            f"zoompan=z='{zoom}':d=1:x='{x}':y='{y}':s={WIDTH}x{HEIGHT}:fps={FPS}"]
+def _punch(cut) -> str | None:
+    """The beat punches' zoom: from each punch on, alternately snap PUNCH_OVER past punch_zoom and settle onto it, or back to 1."""
+    if not cut.punches:
+        return None
+    z, expr = cut.punch_zoom, "1"
+    for k, b in enumerate(cut.punches):
+        seg = f"({z}+{z * PUNCH_OVER:.4f}*pow(max(0\\,1-(on-{b})/{PUNCH_SETTLE})\\,2))" if k % 2 == 0 else "1"
+        expr = f"if(gte(on\\,{b})\\,{seg}\\,{expr})"
+    return expr
 
 
-def cut_filters(cut, punch_zoom=1.5):
-    """(ffmpeg input args, video filter list) that turn the cut's source into its graded WIDTH x HEIGHT frames."""
+def _zoom(cut) -> str | None:
+    """zoompan's zoom of the shot: a still's drift times the punches; None = the shot doesn't zoom."""
+    parts = [z for z in (_drift(cut) if cut.clip.suffix == ".png" else None, _punch(cut)) if z]
+    return "*".join(f"({z})" for z in parts) or None
+
+
+def _cover_crop(cut, w, h) -> tuple:
+    """(scaled w, scaled h, crop x, crop y): the source scaled to cover w x h, cropped where its focus sits nearest the middle."""
+    s = max(w / cut.shape[0], h / cut.shape[1])
+    sw, sh = cut.shape[0] * s, cut.shape[1] * s
+    return sw, sh, min(max(cut.focus[0] * sw - w / 2, 0), sw - w), min(max(cut.focus[1] * sh - h / 2, 0), sh - h)
+
+
+def _cover(w, h) -> str:
+    return f"scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos"
+
+
+def _fill(cut) -> str:
+    """The shot cropped to fill the frame. Moving (a pan, a zoom) it works on a frame SUPERSAMPLE x larger so the crop window's
+    whole-pixel steps don't crawl; a pan travels from the far side to the focus, eased."""
+    zoom = _zoom(cut)
+    if cut.fit != "pan" and not zoom:
+        _, _, x, y = _cover_crop(cut, WIDTH, HEIGHT)
+        return f"{_cover(WIDTH, HEIGHT)},crop={WIDTH}:{HEIGHT}:{int(x)}:{int(y)}"
+    w, h = WIDTH * SUPERSAMPLE, HEIGHT * SUPERSAMPLE
+    sw, sh, x, y = _cover_crop(cut, w, h)
+    cx, cy = (cut.focus[0] * sw - x) / w, (cut.focus[1] * sh - y) / h  # the focus inside the crop: the zoom's centre
+    xs = f"{int(x)}"
+    if cut.fit == "pan":
+        x0 = 0 if cut.focus[0] >= 0.5 else sw - w
+        e = f"(n/{max(cut.frames - 1, 1)})"
+        xs = f"'{x0:.1f}+({x - x0:.1f})*{e}*{e}*(3-2*{e})'"
+        cx = 0.5
+    chain = f"{_cover(w, h)},crop={w}:{h}:{xs}:{int(y)}"
+    if not zoom:
+        return f"{chain},scale={WIDTH}:{HEIGHT}:flags=lanczos"
+    zx = f"min(max({cx:.4f}*iw-iw/zoom/2\\,0)\\,iw-iw/zoom)"
+    zy = f"min(max({cy:.4f}*ih-ih/zoom/2\\,0)\\,ih-ih/zoom)"
+    return f"{chain},zoompan=z='{zoom}':d=1:x='{zx}':y='{zy}':s={WIDTH}x{HEIGHT}:fps={FPS}"
+
+
+def _framing(cut) -> str:
+    """The filtergraph that puts the source into the WIDTH x HEIGHT frame by its fit: a float is the whole shot as a card over
+    its own blurred copy; a breakout lays the fill over that from its pop frame on (both layers frame-sized, a hard snap)."""
+    if cut.fit not in ("float", "breakout"):
+        return _fill(cut)
+    s = min(WIDTH * CARD / cut.shape[0], HEIGHT * CARD / cut.shape[1])
+    cw, ch = 2 * round(cut.shape[0] * s / 2), 2 * round(cut.shape[1] * s / 2)
+    bw, bh = WIDTH // 4, HEIGHT // 4  # blurred small, then scaled up: cheap
+    bg = f"{_cover(bw, bh)},crop={bw}:{bh},boxblur=12:2,scale={WIDTH}:{HEIGHT},eq=brightness=-0.12:saturation=1.15"
+    card = f"scale={cw}:{ch}:flags=lanczos"
+    if cut.fit == "float":
+        return f"split=2[fb][fc];[fb]{bg}[fbg];[fc]{card}[fcard];[fbg][fcard]overlay=(W-w)/2:(H-h)/2"
+    return (f"split=3[fb][fc][ff];[fb]{bg}[fbg];[fc]{card}[fcard];[fbg][fcard]overlay=(W-w)/2:(H-h)/2[ffloat];"
+            f"[ff]{_fill(cut)}[ffill];[ffloat][ffill]overlay=0:0:enable='gte(n\\,{cut.pop})'")
+
+
+def _flare(cut) -> list:
+    """Motion-blur streak + chromatic-aberration burst at a beat cut, and at every punch and the breakout's pop."""
+    hits = ([0] if cut.flare else []) + list(cut.punches) + ([cut.pop] if cut.pop is not None else [])
+    if not hits:
+        return []
+    def on(secs):
+        return "+".join(f"between(n\\,{h}\\,{h + round(secs * FPS)})" for h in hits)
+    return [f"tmix=frames=3:enable='{on(0.1)}'",
+            f"rgbashift=rh=3:rv=1:bh=-3:bv=-1:enable='{on(0.18)}'"]  # subtle: at 12px it read as rainbow edges on hair
+
+
+def cut_filters(cut):
+    """(ffmpeg input args, video filtergraph) that turn the cut's source into its framed, graded WIDTH x HEIGHT frames."""
     filters = [
         *([f"setpts=PTS*{cut.stretch:.5f}"] if abs(cut.stretch - 1.0) > 1e-6 else []),
-        f"fps={FPS}",  # MiniMax clips are 24fps; resample so zoompan's "on" matches our frame math
+        f"fps={FPS}",  # MiniMax clips are 24fps; resample so the frame math (zoompan's "on", n) matches the edit's
         # If the clip runs out, hold its last frame: -frames:v is only a max, and a short shot would push every later cut off the beat.
         "tpad=stop_mode=clone:stop_duration=10",
-        *_scale_filters(cut, punch_zoom),
+        _framing(cut),
         "setsar=1",
         "eq=saturation=1.08:contrast=1.04:brightness=0.035:gamma=1.08",  # warm, rich grade; gamma/brightness lift keep it from reading dark
         "colorbalance=rm=0.025:gm=0.0:bm=-0.03:rs=0.015:bs=-0.015",
         "vignette=angle=PI/10",  # SMALLER angle = weaker vignette (default PI/5, max PI/2 = near-black corners)
         "noise=alls=10:allf=t+u",
+        *_flare(cut),
+        f"setpts=N/{FPS}/TB",  # tmix switching on mid-shot (a punch) leaves a timestamp gap: the concat would run long
     ]
-    if cut.flare:  # motion-blur streak + chromatic-aberration burst at a beat cut
-        filters.append("tmix=frames=3:enable='lte(t\\,0.1)'")
-        filters.append("rgbashift=rh=3:rv=1:bh=-3:bv=-1:enable='lte(t\\,0.18)'")  # subtle: at 12px it read as rainbow edges on hair
     if cut.clip.suffix == ".png":
         source = ["-loop", "1", "-framerate", str(FPS), "-i", str(cut.clip)]  # still: loop it for the shot's length
     else:
         source = ["-i", str(cut.clip)]
-    return source, filters
+    return source, ",".join(filters)
 
 
 def voice_segments(cuts, muted=()):
@@ -483,19 +565,18 @@ def beat_collage(beat_times, audio_start, start_frame, n, every):
     return frame(b0 + (n - 1) * every + COLLAGE_HOLD_BEATS), land_at
 
 
-def set_frame(clips) -> None:
-    """Match the edit's frame to its shots' proportions (the first shot's; i2v clips and their stills share one), 1080 wide,
-    so nothing is cropped off the sides: a 2:3 clip makes a 1080x1620 edit. The polaroid frames follow."""
-    global HEIGHT
-    src = clips[0]
-    if src.suffix == ".png":
-        from PIL import Image
-        w, h = Image.open(src).size
-    else:
-        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height",
-                              "-of", "csv=p=0", str(src)], capture_output=True, text=True, check=True).stdout
-        w, h = map(int, out.strip().split(",")[:2])
-    HEIGHT = 2 * round(WIDTH * h / w / 2)
+def frame_size(frame, files) -> tuple:
+    """The edit's (w, h): a FRAMES shape, or "auto" = the first shot's proportions, 1080 wide."""
+    if frame in FRAMES:
+        return FRAMES[frame]
+    w, h = source_size(files[0])
+    return 1080, 2 * round(1080 * h / w / 2)
+
+
+def set_frame(size) -> None:
+    """Render at this frame; the polaroid frames follow."""
+    global WIDTH, HEIGHT
+    WIDTH, HEIGHT = size
     polaroid.W, polaroid.H = WIDTH, HEIGHT
 
 # xfade transitions offered for a no-music edit ("cut" = hard cuts, no xfade)
@@ -506,16 +587,15 @@ STILL_SECONDS = 3.0  # how long a still holds in a no-music edit
 def _scenario_input(k, c, cut_paths, lens, fmt, muted, clip_volume, chains) -> list:
     """Input k's video chain (a pre-rendered still, or the clip graded inline) and its audio chain (silence when muted/no
     audio); returns this input's ffmpeg -i arguments."""
-    if k in cut_paths:
-        ins = ["-i", str(cut_paths[k])]
-        vf = "null"
+    src = cut_paths.get(k)
+    if src:
+        ins, vf = ["-i", str(src)], "null"
     else:
-        ins, filters = cut_filters(c)
-        vf = ",".join(filters)
+        ins, vf = cut_filters(c)
     chains.append(f"[{k}:v]{vf},trim=end_frame={c.frames},settb=AVTB,fps={FPS},setpts=PTS-STARTPTS[v{k}]")
     stem = c.clip.stem
     mute = stem[6:].isdigit() and int(stem[6:]) in muted
-    if k not in cut_paths and has_audio(c.clip) and not mute:
+    if c.clip.suffix == ".mp4" and has_audio(src or c.clip) and not mute:
         chains.append(f"[{k}:a]asetpts=PTS-STARTPTS,{fmt},volume={clip_volume},apad,atrim=duration={lens[k]:.4f}[a{k}]")
     else:
         chains.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={lens[k]:.4f}[a{k}]")
@@ -554,7 +634,7 @@ def _fade_chains(total, fade_in, fade_out, chains, alabel="aj") -> None:
 def scenario_mux(cut_paths, cuts, t_frames, transition, out_path, muted=(), clip_volume=1.0, fade_in=0.0, fade_out=FADE_OUT,
                  music=None):
     """Grade the clips and join every cut with xfade (acrossfade for the clips' own audio) in ONE ffmpeg pass, so each frame is
-    encoded once; cut_paths = {cut index: pre-rendered file} for the stills (their zoompan drift). Each transition overlaps
+    encoded once; cut_paths = {cut index: pre-rendered file} for the shots that aren't plain (stills, pans, floats...). Each transition overlaps
     two cuts by t_frames, so the total is sum(frames) - (n-1) * t_frames. music (see _music_chains) lays a track over it."""
     n = len(cuts)
     lens = [c.frames / FPS for c in cuts]
@@ -588,7 +668,7 @@ def scenario_mux(cut_paths, cuts, t_frames, transition, out_path, muted=(), clip
 # --- the edit spec ------------------------------------------------------------------------------------------------------
 DEFAULTS = {"timeline": [], "source": {"clips": "interp", "stills": "hires"}, "music": None, "sync": True,
             "transition": {"type": "fade", "seconds": 0.6}, "clip_volume": 1.0, "fade_in": 0.0, "fade_out": FADE_OUT,
-            "still_seconds": STILL_SECONDS, "zoom": None,
+            "still_seconds": STILL_SECONDS, "frame": "auto", "punch": {"on": False, "every": 2, "zoom": 1.3},
             "polaroid": {"on": False, "collage": [], "size": None, "beats": 2, "sounds": False, "sound_volume": 0.8}}
 MUSIC_DEFAULTS = {"beats": config.DEFAULT_BEATS, "track": None, "start": None, "in_at": 0, "volume": 1.0, "duck": 0.0,
                   "ambient": False}
@@ -599,8 +679,10 @@ def full_spec(spec: dict | None) -> dict:
     """The spec with every missing key at its default (nested blocks merged key by key)."""
     spec = spec or {}
     out = {**DEFAULTS, **{k: v for k, v in spec.items() if v is not None or k == "music"}}
-    for k in ("source", "transition", "polaroid"):
+    for k in ("source", "transition", "polaroid", "punch"):
         out[k] = {**DEFAULTS[k], **(spec.get(k) or {})}
+    if out.pop("zoom", None) and not spec.get("punch"):  # the old stills-only punch-in
+        out["punch"] = {**DEFAULTS["punch"], "on": True, "zoom": float(spec["zoom"])}
     out["music"] = {**MUSIC_DEFAULTS, **spec["music"]} if spec.get("music") else None
     out["timeline"] = [{"as": "clip", **e} for e in spec.get("timeline") or []]
     return out
@@ -679,9 +761,11 @@ class Plan:
     collage: tuple | None = None  # (frames, land_at) of the outro pile
     collage_files: list = None
     sync: bool = False
+    frame: tuple = (1080, 1920)
 
     def as_json(self, d) -> dict:
         return {"fps": FPS, "total": round(self.total_frames / FPS, 3), "sync": self.sync, "overlap": round(self.overlap / FPS, 3),
+                "frame": list(self.frame),
                 "music": self.music and {"at": round(self.music["at"], 3), "in_at": self.music["in_at"],
                                          "song_start": self.music["song_start"], "track": str(Path(self.music["audio"]).name)},
                 "beats": [round(b, 3) for b in self.beats or []],
@@ -728,14 +812,30 @@ def music_filter(music) -> str:
     return ",".join(([AMBIENT_MUSIC] if music.get("ambient") else []) + ([f"volume={vol}"] if vol != 1 else []))
 
 
-def _cuts(spec, files, frames, stretches, flares) -> list:
-    """One Cut per entry: stills drift (alternating in/out) or, with the spec's zoom, punch in on a body part."""
-    cuts, part = [], 0
+def default_fit(shape, frame, on_beats) -> str:
+    """fill, unless the shot's shape is far from the frame's: then a breakout on the beat, or a pan."""
+    r = (shape[0] / shape[1]) / (frame[0] / frame[1])
+    if max(r, 1 / r) < MISFIT:
+        return "fill"
+    return "breakout" if on_beats else "pan"
+
+
+def _cuts(spec, files, frames, stretches, flares, frame, inside) -> list:
+    """One Cut per entry with its fit and focus; inside[i] = the beat frames within entry i (None: not on the beat), which fire a
+    breakout's pop (its first) and the punches (every nth of the rest). Stills drift, alternating in and out."""
+    cuts, punch = [], spec["punch"]
     for i, (e, f) in enumerate(zip(spec["timeline"], files)):
+        shape, beats, focus = source_size(f), inside[i], e.get("focus") or {}
         c = Cut(f, frames[i], direction="in" if i % 2 == 0 else "out", stretch=stretches[i], seg=i, flare=flares[i],
-                stage=int(e["stage"]), mute=bool(e.get("mute")))
-        if f.suffix == ".png" and spec.get("zoom"):
-            c.focus, c.subcut, part = BODY_PARTS[part % len(BODY_PARTS)], True, part + 1
+                stage=int(e["stage"]), mute=bool(e.get("mute")), shape=shape,
+                fit=e.get("fit") or default_fit(shape, frame, beats is not None),
+                focus=(float(focus.get("x", FOCUS[0])), float(focus.get("y", FOCUS[1]))), punch_zoom=float(punch["zoom"]))
+        rest = list(beats or [])
+        if c.fit == "breakout":
+            c.pop = rest.pop(0) if rest else frames[i] // 2
+        if punch["on"] and rest and c.fit != "float":  # a floating card stays put
+            every = max(1, int(punch["every"]))
+            c.punches = tuple(rest[every - 1::every])
         cuts.append(c)
     return cuts
 
@@ -750,13 +850,14 @@ def plan_edit(d, spec=None) -> Plan:
         raise ValueError("the timeline is empty: add a stage")
     files = [source_file(d, spec, e) for e in tl]
     FPS = edit_fps(files)
+    frame = frame_size(spec["frame"], files)
     kinds = ["still" if f.suffix == ".png" else "clip" for f in files]
     music = spec["music"]
     in_at = min(max(int(music["in_at"]), 0), len(tl) - 1) if music else 0
     synced = bool(music and spec["sync"])
     still_s = float(spec["still_seconds"])
     lengths = [clip_duration(f) if k == "clip" else still_s for f, k in zip(files, kinds)]
-    plan = Plan([], [], 0, sync=synced)
+    plan = Plan([], [], 0, sync=synced, frame=frame)
     pol = spec["polaroid"]
     if synced:
         beat_times, start, audio = song(music)
@@ -767,7 +868,10 @@ def plan_edit(d, spec=None) -> Plan:
         frames = [max(1, b - a) for a, b in zip(edges, edges[1:])]
         stretches = [s for s, _ in fits]
         flares = [i > in_at or (i == in_at and i > 0) for i in range(len(tl))]
-        plan.cuts = _cuts(spec, files, frames, stretches, flares)
+        beat_frames = [round(b * FPS) for b in grid]
+        inside = [None if i < in_at else [f - a for f in beat_frames if a + 2 < f < b - 2]
+                  for i, (a, b) in enumerate(zip(edges, edges[1:]))]
+        plan.cuts = _cuts(spec, files, frames, stretches, flares, frame, inside)
         plan.total_frames = sum(frames)
         plan.music = {"audio": audio, "song_start": start, "at": edges[in_at] / FPS, "in_at": in_at,
                       "filter": music_filter(music), "duck": float(music["duck"] or 0)}
@@ -782,7 +886,7 @@ def plan_edit(d, spec=None) -> Plan:
         frames = [max(2, int(s * FPS + 1e-6)) for s in lengths]
         t = spec["transition"]
         plan.overlap = 0 if t["type"] == "cut" else max(0, min(round(float(t["seconds"]) * FPS), min(frames) // 2))
-        plan.cuts = _cuts(spec, files, frames, [1.0] * len(tl), [False] * len(tl))
+        plan.cuts = _cuts(spec, files, frames, [1.0] * len(tl), [False] * len(tl), frame, [None] * len(tl))
         plan.total_frames = sum(frames) - (len(tl) - 1) * plan.overlap
         starts = [(sum(frames[:k]) - k * plan.overlap) / FPS for k in range(len(tl))]
         hows = [None] * len(tl)
@@ -798,7 +902,9 @@ def plan_edit(d, spec=None) -> Plan:
         plan.entries.append({"i": i, "stage": c.stage, "as": kinds[i], "file": str(f.relative_to(d)), "at": round(starts[i], 3),
                              "length": round(c.frames / FPS, 3), "src_len": round(lengths[i], 3),
                              "stretch": round(c.stretch, 4), "snap": hows[i], "music": bool(music) and i >= in_at,
-                             "mute": c.mute})
+                             "mute": c.mute, "fit": c.fit, "shape": list(c.shape),
+                             "pop": round(c.pop / FPS, 3) if c.pop is not None else None,
+                             "punches": [round(p / FPS, 3) for p in c.punches]})
     if plan.collage:
         plan.total_frames += plan.collage[0] - (plan.overlap if not synced else 0)
     return plan
@@ -811,12 +917,12 @@ def _set_polaroid(pol) -> None:
         POLAROID["size"] = pol["size"]
 
 
-def _render_cuts(cuts, build_dir, zoom) -> list:
+def _render_cuts(cuts, build_dir) -> list:
     """Render every shot to its own file in parallel (zoompan is single-threaded; shots are independent), in order."""
     def render(item):
         i, cut = item
         path = build_dir / f"cut_{i:03d}_{cut.clip.stem}.mp4"
-        build_clip(cut, path, zoom)
+        build_clip(cut, path)
         return path
 
     with ThreadPoolExecutor(max_workers=len(_render_pool())) as pool:
@@ -830,8 +936,7 @@ def _out_path(d, out_name) -> Path:
 
 def _render_synced(plan, spec, build_dir, out_path) -> None:
     """Every shot rendered on its own, concatenated, then the music (from its entry on) and the clips' sound laid under it."""
-    zoom = float(spec["zoom"] or 1.5)
-    clip_paths = _render_cuts(plan.cuts, build_dir, zoom)
+    clip_paths = _render_cuts(plan.cuts, build_dir)
     if plan.collage:
         clip_paths.append(build_collage(plan.collage_files, *plan.collage, build_dir / "cut_999_collage.mp4", spec["polaroid"]["size"]))
     m = plan.music
@@ -847,15 +952,16 @@ def _render_synced(plan, spec, build_dir, out_path) -> None:
 
 
 def _render_flowing(plan, spec, build_dir, out_path) -> None:
-    """Unsynced: the stills pre-rendered (their drift), the clips graded inline, all joined by the transition in one pass."""
+    """Unsynced: the shots that move or float pre-rendered (stills, pans, floats...), plain clips graded inline, all joined by the
+    transition in one pass."""
     cuts = list(plan.cuts)
     def render(i):
         path = build_dir / f"cut_{i:03d}_{cuts[i].clip.stem}.mp4"
-        build_clip(cuts[i], path, float(spec["zoom"] or 1.5))
+        build_clip(cuts[i], path, audio=True)
         return i, path
 
     with ThreadPoolExecutor(max_workers=len(_render_pool())) as pool:
-        paths = dict(pool.map(render, [i for i, c in enumerate(cuts) if c.clip.suffix == ".png"]))
+        paths = dict(pool.map(render, [i for i, c in enumerate(cuts) if not plain(c)]))
     land_at = []
     if plan.collage:  # the outro: a shot of its own; its first card lands once the transition into it is over
         frames, land_at = plan.collage
@@ -877,7 +983,7 @@ def make_edit(d, spec=None, out_name=None) -> Path:
     d = project_root(d)
     spec = full_spec(spec) if spec is not None else project_spec(d)
     plan = plan_edit(d, spec)
-    set_frame([c.clip for c in plan.cuts])
+    set_frame(plan.frame)
     _set_polaroid(spec["polaroid"])
     if spec["polaroid"]["sounds"]:
         card_sound_files()  # fail before rendering, not after
