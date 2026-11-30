@@ -329,14 +329,15 @@ def _framing(cut) -> str:
 
 
 def _flare(cut) -> list:
-    """Motion-blur streak + chromatic-aberration burst at a beat cut, and at every punch and the breakout's pop."""
-    hits = ([0] if cut.flare else []) + list(cut.punches) + ([cut.pop] if cut.pop is not None else [])
-    if not hits:
-        return []
-    def on(secs):
-        return "+".join(f"between(n\\,{h}\\,{h + round(secs * FPS)})" for h in hits)
-    return [f"tmix=frames=3:enable='{on(0.1)}'",
-            f"rgbashift=rh=3:rv=1:bh=-3:bv=-1:enable='{on(0.18)}'"]  # subtle: at 12px it read as rainbow edges on hair
+    """Motion-blur streak + chromatic-aberration burst at a beat cut and the breakout's pop; a punch gets only the aberration
+    (the blur switching off a few frames after the snap read as a second jolt). The streak is a horizontal avgblur, frame by
+    frame: tmix buffered two frames and put the whole shot two frames behind its beat."""
+    cuts = ([0] if cut.flare else []) + ([cut.pop] if cut.pop is not None else [])
+    hits = cuts + list(cut.punches)
+    def on(at, secs):
+        return "+".join(f"between(n\\,{h}\\,{h + round(secs * FPS)})" for h in at)
+    return ([f"avgblur=sizeX=14:sizeY=1:enable='{on(cuts, 0.1)}'"] if cuts else []) + \
+        ([f"rgbashift=rh=3:rv=1:bh=-3:bv=-1:enable='{on(hits, 0.18)}'"] if hits else [])  # subtle: at 12px it read as rainbow edges on hair
 
 
 def cut_filters(cut):
@@ -353,7 +354,7 @@ def cut_filters(cut):
         "vignette=angle=PI/10",  # SMALLER angle = weaker vignette (default PI/5, max PI/2 = near-black corners)
         "noise=alls=10:allf=t+u",
         *_flare(cut),
-        f"setpts=N/{FPS}/TB",  # tmix switching on mid-shot (a punch) leaves a timestamp gap: the concat would run long
+        f"setpts=N/{FPS}/TB",  # even timestamps, frame by frame: a gap would make the concat run long
     ]
     if cut.clip.suffix == ".png":
         source = ["-loop", "1", "-framerate", str(FPS), "-i", str(cut.clip)]  # still: loop it for the shot's length
@@ -1003,12 +1004,13 @@ def make_edit(d, spec=None, out_name=None) -> Path:
     for e in plan.entries:
         print(f"  #{e['stage']} {e['as']} at {e['at']:.2f}s, {e['length']:.2f}s" + (f" x{e['stretch']:.3f} ({e['snap']})" if e["snap"] else ""), flush=True)
     events.note("frames", n=plan.total_frames)
-    build_dir = d / "_debug" / "edit_build"
-    shutil.rmtree(build_dir, ignore_errors=True)  # no stale shots from a previous layout
-    build_dir.mkdir(parents=True)
     out_path = _out_path(d, out_name)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    build_dir = d / "_debug" / f"edit_build_{out_path.stem}"  # per render: two renders at once never share shots
+    shutil.rmtree(build_dir, ignore_errors=True)  # no stale shots from a previous layout
+    build_dir.mkdir(parents=True)
     (_render_synced if plan.sync else _render_flowing)(plan, spec, build_dir, out_path)
+    shutil.rmtree(build_dir, ignore_errors=True)  # kept only when the render fails, to debug it
     print(f"  -> {out_path}")
     return out_path
 
