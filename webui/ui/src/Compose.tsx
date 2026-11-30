@@ -17,9 +17,9 @@ const isActive = (j: Job) => ["running", "queued"].includes(j.status);
 const FRAMES = ["auto", "9:16", "4:5", "1:1", "16:9"];  // make_edit.FRAMES (+ auto: the first shot's shape)
 const FITS: Record<Fit, string> = {
   fill: "crop to fill the frame around the focus",
-  pan: "the crop travels across the shot to the focus",
+  pan: "the crop travels across the whole shot, ending on the focus's side",
   float: "the whole shot as a card over its own blur",
-  breakout: "floats, then snaps to fill on its next beat (unsynced: halfway)",
+  breakout: "floats, then snaps to fill on its next beat (unsynced: halfway) and pans across",
 };
 const DEF_FOCUS = { x: 0.5, y: 0.45 };  // make_edit.FOCUS
 const orient = ([w, h]: [number, number]) => (w > h * 1.1 ? "landscape" : h > w * 1.1 ? "portrait" : "square");

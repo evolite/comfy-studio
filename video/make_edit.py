@@ -10,8 +10,8 @@ whole clips and stills, the music over them, and how they join.
 The spec (every key optional; DEFAULTS fills the rest):
     timeline    [{"stage": N, "as": "clip"|"still", "mute": bool, "beats": n (a still, synced), "fit", "focus": {"x", "y"}}, ...]:
                 play order, repeats ok. fit = how the shot sits in the frame (FITS): "fill" crops it to fill around its focus,
-                "pan" travels the crop across it to the focus, "float" shows it whole as a card over its own blur,
-                "breakout" floats it, then snaps to fill on its next beat (unsynced: halfway). Default: fill, or for a shot
+                "pan" travels the crop across it edge to edge (ending on the focus's side), "float" shows it whole as a card over its own blur,
+                "breakout" floats it, then snaps to fill on its next beat (unsynced: halfway) and pans across from there. Default: fill, or for a shot
                 whose shape is far from the frame's (16:9 in 9:16), breakout when synced, else pan. focus 0-1, default the
                 middle, a bit above centre.
                 A clip is <project>/cut/videos/stage_N.mp4 when the stage was trimmed in the board's Cut phase, else
@@ -281,21 +281,30 @@ def _cover(w, h) -> str:
 
 def _fill(cut) -> str:
     """The shot cropped to fill the frame. Moving (a pan, a zoom) it works on a frame SUPERSAMPLE x larger so the crop window's
-    whole-pixel steps don't crawl; a pan travels from the far side to the focus, eased."""
+    whole-pixel steps don't crawl. A pan (and a breakout, once it pops) travels the whole width (or height), edge to edge, eased,
+    ending on the focus's side (a centred focus: left to right on even shots, right to left on odd ones)."""
     zoom = _zoom(cut)
-    if cut.fit != "pan" and not zoom:
+    pans = cut.fit in ("pan", "breakout")
+    if not pans and not zoom:
         _, _, x, y = _cover_crop(cut, WIDTH, HEIGHT)
         return f"{_cover(WIDTH, HEIGHT)},crop={WIDTH}:{HEIGHT}:{int(x)}:{int(y)}"
     w, h = WIDTH * SUPERSAMPLE, HEIGHT * SUPERSAMPLE
     sw, sh, x, y = _cover_crop(cut, w, h)
     cx, cy = (cut.focus[0] * sw - x) / w, (cut.focus[1] * sh - y) / h  # the focus inside the crop: the zoom's centre
     xs = f"{int(x)}"
-    if cut.fit == "pan":
-        x0 = 0 if cut.focus[0] >= 0.5 else sw - w
-        e = f"(n/{max(cut.frames - 1, 1)})"
-        xs = f"'{x0:.1f}+({x - x0:.1f})*{e}*{e}*(3-2*{e})'"
-        cx = 0.5
-    chain = f"{_cover(w, h)},crop={w}:{h}:{xs}:{int(y)}"
+    ys = f"{int(y)}"
+    if pans:
+        start = cut.pop or 0
+        e = f"clip((n-{start})/{max(cut.frames - 1 - start, 1)}\\,0\\,1)"
+        ease = f"{e}*{e}*(3-2*{e})"
+        rightward = cut.focus[0] > 0.5 or (cut.focus[0] == 0.5 and cut.direction == "in")
+        if sw - w > sh - h:  # a wide shot pans sideways, a tall one (in a wide frame) tilts
+            a, b = (0, sw - w) if rightward else (sw - w, 0)
+            xs, cx = f"'{a:.1f}+({b - a:.1f})*{ease}'", 0.5
+        else:
+            a, b = (0, sh - h) if cut.focus[1] > 0.5 else (sh - h, 0)
+            ys, cy = f"'{a:.1f}+({b - a:.1f})*{ease}'", 0.5
+    chain = f"{_cover(w, h)},crop={w}:{h}:{xs}:{ys}"
     if not zoom:
         return f"{chain},scale={WIDTH}:{HEIGHT}:flags=lanczos"
     zx = f"min(max({cx:.4f}*iw-iw/zoom/2\\,0)\\,iw-iw/zoom)"
