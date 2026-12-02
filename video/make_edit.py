@@ -25,7 +25,7 @@ The spec (every key optional; DEFAULTS fills the rest):
     clip_volume, fade_in, fade_out, still_seconds (an unsynced still's hold),
     frame       "auto" (the first shot's proportions, 1080 wide) or one of FRAMES ("9:16", "4:5", "1:1", "16:9").
     handheld    {"on", "amount"}: a natural handheld camera on every shot (slow sway, a little wobble and roll, different
-                per shot); amount scales it (1 = subtle).
+                per shot); amount scales it (1 = subtle; toward 3 a hand tremor comes in on top of the sway).
     punch       {"on", "every": n, "zoom"}: synced, every nth beat inside a shot (not a pan or a float: those show the whole
                 picture) snaps the zoom in to `zoom` (with a flare),
                 the next one back out, and so on: a punch only reads inside a shot that keeps playing, never at its cut.
@@ -93,12 +93,17 @@ MISFIT = 1.5  # a shot whose aspect is this far from the frame's (either way) ge
 PUNCH_OVER, PUNCH_SETTLE = 0.12, 6  # a punch snaps this much past its zoom and settles onto it over these frames
 CARD = 0.94  # a floating shot's share of the frame's width/height
 PAN_SPEED = 0.12  # a pan's steady speed, in frame widths (heights, for a tilt) per second
-# handheld at amount 1: sway (share of the frame's width) and roll (radians) as sums of a few incommensurate sines (Hz, weight),
-# so the motion never visibly repeats; OVERSCAN = how much each frame is enlarged so the sway never shows an edge
-HANDHELD_SWAY, HANDHELD_ROLL, HANDHELD_OVERSCAN = 0.008, 0.003, 0.035
-HANDHELD_X = ((0.31, 0.6), (0.83, 0.3), (2.3, 0.1))
-HANDHELD_Y = ((0.23, 0.55), (0.71, 0.35), (1.9, 0.1))
+# handheld: a slow drift (grows with the amount) plus a hand tremor (grows with its square, so it is only there at the high end,
+# and comes and goes with a slow envelope). Sway in shares of the frame's width, roll in radians; each motion is a sum of
+# incommensurate sines (Hz, weight; weights sum to 1) so it never visibly repeats.
+HANDHELD_DRIFT, HANDHELD_TREMOR, HANDHELD_ROLL, HANDHELD_ROLL_TREMOR = 0.007, 0.0015, 0.0025, 0.0008
+HANDHELD_X = ((0.31, 0.6), (0.83, 0.4))
+HANDHELD_Y = ((0.23, 0.55), (0.71, 0.45))
 HANDHELD_R = ((0.17, 0.7), (0.57, 0.3))
+TREMOR_X = ((2.1, 0.5), (3.7, 0.3), (5.3, 0.2))
+TREMOR_Y = ((1.8, 0.5), (3.1, 0.3), (4.9, 0.2))
+TREMOR_R = ((2.6, 0.6), (4.3, 0.4))
+TREMOR_ENVELOPE = 0.13  # Hz: the tremor swells and fades between 40% and 100%
 
 
 @dataclass
@@ -346,19 +351,27 @@ def _framing(cut) -> str:
 
 
 def _handheld(cut) -> list:
-    """A handheld camera over the framed shot: enlarge it by HANDHELD_OVERSCAN, roll it a little, then crop the frame back out
-    with a drifting offset. Each shot gets its own phases (from its timeline position), so cuts don't repeat the same move."""
+    """A handheld camera over the framed shot: enlarge it just enough that no edge shows, roll it a little, then crop the frame
+    back out with a moving offset. Each shot gets its own phases (from its timeline position), so cuts don't repeat the same move."""
     if cut.handheld <= 0:
         return []
     rng = np.random.default_rng(1000 + cut.seg)
     def wave(parts, amp):
         return "+".join(f"{amp * w:.5f}*sin(2*PI*({f}*n/{FPS}+{rng.random():.3f}))" for f, w in parts)
+    def env():
+        return f"(0.7+0.3*sin(2*PI*({TREMOR_ENVELOPE}*n/{FPS}+{rng.random():.3f})))"
     a = cut.handheld
-    ow, oh = 2 * round(WIDTH * (1 + HANDHELD_OVERSCAN * a) / 2), 2 * round(HEIGHT * (1 + HANDHELD_OVERSCAN * a) / 2)
-    sway = HANDHELD_SWAY * a * WIDTH
+    drift, tremor = HANDHELD_DRIFT * a * WIDTH, HANDHELD_TREMOR * a * a * WIDTH
+    roll, roll_tremor = HANDHELD_ROLL * a, HANDHELD_ROLL_TREMOR * a * a
+    reach, tilt = drift + tremor, roll + roll_tremor  # the most the frame ever moves (px) and rolls (rad)
+    grow = max((WIDTH + HEIGHT * tilt + 2 * reach) / WIDTH, (HEIGHT + WIDTH * tilt + 2 * reach) / HEIGHT)
+    ow, oh = 2 * round(WIDTH * grow / 2 + 1), 2 * round(HEIGHT * grow / 2 + 1)
+    def move(slow, fast, amp, amp_fast):
+        return f"{wave(slow, amp)}+{env()}*({wave(fast, amp_fast)})"
     return [f"scale={ow}:{oh}:flags=bicubic",
-            f"rotate=a='{wave(HANDHELD_R, HANDHELD_ROLL * a)}':fillcolor=black",
-            f"crop={WIDTH}:{HEIGHT}:'(iw-ow)/2+{wave(HANDHELD_X, sway)}':'(ih-oh)/2+{wave(HANDHELD_Y, sway)}'"]
+            f"rotate=a='{move(HANDHELD_R, TREMOR_R, roll, roll_tremor)}':fillcolor=black",
+            f"crop={WIDTH}:{HEIGHT}:'(iw-ow)/2+{move(HANDHELD_X, TREMOR_X, drift, tremor)}'"
+            f":'(ih-oh)/2+{move(HANDHELD_Y, TREMOR_Y, drift, tremor)}'"]
 
 
 def _flare(cut) -> list:
