@@ -20,13 +20,14 @@ function pairOf(p: Project, id: number): Pair {
 }
 
 type Result = { path: string; pairs: number; clips: number; edit: string | null; missing_params: number[] };
-type Mode = "pairs" | "stills";
+type Mode = "pairs" | "stills" | "all";  // all = every approved still, next to its clip when it has one
 type Existing = { path?: string; stages?: number[]; mtime?: number };
 
 const plural = (n: number, word: string) => `${n} ${word}${n > 1 ? "s" : ""}`;
 
 function resultLine(res: Result): string {
-  return `${plural(res.pairs, res.clips ? "pair" : "still")}${res.edit ? " + the latest clip edit" : ""} → ${res.path.split("/").pop()}`;
+  const items = res.clips === res.pairs ? plural(res.pairs, "pair") : `${plural(res.pairs, "still")}${res.clips ? ` (${res.clips} with clips)` : ""}`;
+  return `${items}${res.edit ? " + the latest clip edit" : ""} → ${res.path.split("/").pop()}`;
 }
 
 function clipCaption(clip?: string): string {
@@ -37,7 +38,7 @@ function clipCaption(clip?: string): string {
 /** One stage: its still next to its clip; a click (or its checkbox) picks it. */
 function PairCard({ p, x, ok, picked, withClips, onToggle }: { readonly p: Project; readonly x: Pair; readonly ok: boolean; readonly picked: boolean; readonly withClips: boolean; readonly onToggle: () => void }) {
   const on = ok && picked;
-  const offHint = withClips ? "needs a still and a clip" : "needs a still";
+  const offHint = x.still ? "needs a clip" : "needs a still";
   return (
     <label className={`cvpair ${on ? "on" : ""} ${ok ? "" : "off"}`} title={ok ? undefined : offHint}>
       <span className={`cvmedia ${withClips ? "" : "solo"}`}
@@ -62,11 +63,11 @@ export default function Civitai({ name }: { readonly name: string }) {
   const [res, setRes] = useState<Result | null>(null);
   const [err, setErr] = useState("");
   const mkey = `civitaiMode:${name}`;  // stills + clips, or stills only; remembered per project in browser storage
-  const [mode, setMode] = useState<Mode>(() => { try { return localStorage.getItem(mkey) === "stills" ? "stills" : "pairs"; } catch { return "pairs"; } });
+  const [mode, setMode] = useState<Mode>(() => { try { const m = localStorage.getItem(mkey); return m === "stills" || m === "all" ? m : "pairs"; } catch { return "pairs"; } });
   const pickMode = (m: Mode) => { setMode(m); try { localStorage.setItem(mkey, m); } catch { /* ignore */ } };
-  const withClips = mode === "pairs";
+  const withClips = mode !== "stills";  // show (and export) clips
   const pairs = p ? p.config.stages.map((s) => pairOf(p, s.id)) : [];
-  const usable = (x: Pair) => !!x.still && (!withClips || x.clip !== undefined);
+  const usable = (x: Pair) => !!x.still && (mode !== "pairs" || x.clip !== undefined);
   const ready = pairs.filter(usable);
   // first visit: every stage shown (only approved stills and clips are)
   useEffect(() => {
@@ -83,7 +84,7 @@ export default function Civitai({ name }: { readonly name: string }) {
   const exportPost = async (overwrite = false) => {
     if (overwrite && !confirm(`Replace the exported stills, clips and clips.txt in ${existing?.path?.split("/").pop()} with the ${picked.length} picked stage${picked.length > 1 ? "s" : ""}?`)) return;
     setBusy(true); setErr(""); setRes(null);
-    const items = picked.map((x) => ({ stage: x.id, still: x.still, ...(withClips ? { clip: x.clip } : {}) }));
+    const items = picked.map((x) => ({ stage: x.id, still: x.still, ...(withClips && x.clip !== undefined ? { clip: x.clip } : {}) }));
     try { setRes(await api<Result>(`/projects/${name}/civitai/post`, "POST", { items, overwrite })); }
     catch (e) { setErr((e as Error).message); }
     void qc.invalidateQueries({ queryKey: ["civitai-post", name] });
@@ -102,8 +103,9 @@ export default function Civitai({ name }: { readonly name: string }) {
         {picked.length > 0 && <span className="selcount on">{picked.length}</span>}
         <span className="vsep" />
         <span className="seg" title="what each picked stage exports">
-          <button className={withClips ? "on" : ""} title="each still next to its clip" onClick={() => pickMode("pairs")}>🖼 + 🎞</button>
-          <button className={withClips ? "" : "on"} title="stills only" onClick={() => pickMode("stills")}>🖼</button>
+          <button className={mode === "pairs" ? "on" : ""} title="each still next to its clip (stages with both)" onClick={() => pickMode("pairs")}>🖼 + 🎞</button>
+          <button className={mode === "all" ? "on" : ""} title="every approved still, plus its clip when it has one" onClick={() => pickMode("all")}>🖼 + 🎞?</button>
+          <button className={mode === "stills" ? "on" : ""} title="stills only" onClick={() => pickMode("stills")}>🖼</button>
         </span>
         <span className="spacer" />
         {res && <span className="dim" title={res.path}>✓ {resultLine(res)}</span>}
@@ -119,7 +121,7 @@ export default function Civitai({ name }: { readonly name: string }) {
       </div></div>
       {err && <button type="button" className="msg err" onClick={() => setErr("")}>{err}</button>}
       {res && res.missing_params.length > 0 && <div className="msg">⚠ no generation metadata for #{res.missing_params.join(", #")} (no recorded graph): those stills are plain copies</div>}
-      {!ready.length && <div className="msg">nothing approved yet: ✓ {withClips ? "a still and its clip" : "a still"} on the Board to see it here</div>}
+      {!ready.length && <div className="msg">nothing approved yet: ✓ {mode === "pairs" ? "a still and its clip" : "a still"} on the Board to see it here</div>}
       <div className={`cvgrid ${withClips ? "" : "solo"}`}>
         {ready.map((x) => <PairCard key={x.id} p={p} x={x} ok={usable(x)} picked={!!sel?.has(x.id)} withClips={withClips} onToggle={() => toggle(x.id)} />)}
       </div>
