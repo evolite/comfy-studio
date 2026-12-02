@@ -288,7 +288,8 @@ function StyleCard({ p, spec, onChange }: { readonly p: Project; readonly spec: 
             {FRAMES.map((f) => <option key={f} value={f}>{f === "auto" ? "auto (first shot)" : f}</option>)}
           </select></label>
         <label className="chk inline" title="a natural handheld camera on every shot: slow sway, a little wobble and roll"><input type="checkbox" checked={spec.handheld.on} onChange={(e) => setHand({ on: e.target.checked })} /> handheld</label>
-        {spec.handheld.on && <Num label="handheld ×" value={spec.handheld.amount} def={1} min={0.2} max={3} onChange={(v) => setHand({ amount: v })} />}
+        {spec.handheld.on && <label className="field slider shake" title="1 = subtle"><span>shake ×{spec.handheld.amount.toFixed(1)}</span>
+          <input type="range" min={0.2} max={3} step={0.1} value={spec.handheld.amount} onChange={(e) => setHand({ amount: Number(e.target.value) })} /></label>}
         {synced && <label className="chk inline" title="every nth beat inside a shot snaps the zoom in (then out) on the shot's focus"><input type="checkbox" checked={spec.punch.on} onChange={(e) => setPunch({ on: e.target.checked })} /> beat punch</label>}
         {synced && spec.punch.on && <>
           <Num label="every (beats)" value={spec.punch.every} def={2} step={1} min={1} max={16} onChange={(v) => setPunch({ every: v })} />
