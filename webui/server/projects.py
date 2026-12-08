@@ -785,7 +785,8 @@ def _validated_timeline(cfg, timeline) -> list:
             item["fit"] = e["fit"]
         if e.get("focus"):
             item["focus"] = {k: round(_num(e["focus"].get(k, d), 0, 1, "focus"), 3) for k, d in zip("xy", make_edit.FOCUS)}
-        for k, what in (("in", "a clip's in point"), ("out", "a clip's out point"), ("j", "a J cut"), ("l", "an L cut")):
+        for k, what in (("in", "a clip's in point"), ("out", "a clip's out point"), ("j", "a J cut"), ("l", "an L cut"),
+                        ("dip", "a dip to black")):
             if e.get(k) not in (None, "", 0):
                 item[k] = round(_num(e[k], 0, 60, what), 3)
         if "in" in item and "out" in item and item["out"] <= item["in"]:

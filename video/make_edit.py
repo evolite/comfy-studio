@@ -9,9 +9,10 @@ whole clips and stills, the music over them, and how they join.
 
 The spec (every key optional; DEFAULTS fills the rest):
     timeline    [{"stage": N, "as": "clip"|"still", "mute": bool, "beats": n (a still, synced), "fit", "focus": {"x", "y"},
-                "in", "out" (a clip's in/out points, source s), "j", "l" (s)}, ...]: play order, repeats ok (a stage
+                "in", "out" (a clip's in/out points, source s), "j", "l", "dip" (s)}, ...]: play order, repeats ok (a stage
                 can play twice with different trims). Hard cuts only: j = the shot's sound starts this much before its
-                picture (a J cut), l = it runs on this much under the next shot (an L cut). fit = how the shot sits in the frame (FITS): "fill" crops it to fill around its focus,
+                picture (a J cut), l = it runs on this much under the next shot (an L cut). dip = a dip to black into
+                this shot (the one before fades out over half of it, this one fades up over the other half). fit = how the shot sits in the frame (FITS): "fill" crops it to fill around its focus,
                 "pan" drifts the crop slowly left to right across it (top to bottom for a tall shot), centred on the
                 focus, "float" shows it whole as a card over its own blur, "breakout" floats it, then snaps to fill on its
                 next beat (unsynced: halfway) and pans from there. Default: fill, or a pan for a shot whose shape is far
@@ -131,6 +132,8 @@ class Cut:
     src_in: float = 0.0   # a clip's in point: seconds of the source skipped before the shot starts
     j: float = 0.0        # its sound starts this much before its picture (a J cut; hard-cut edits only)
     l: float = 0.0        # its sound runs this much past its picture (an L cut; hard-cut edits only)
+    dip_in: float = 0.0   # s the picture fades up from black at its start (a dip to black from the shot before)
+    dip_out: float = 0.0  # s it fades down to black at its end
 
 def durations_to_frame_counts(durations):
     """Integer frame counts from CUMULATIVE frame boundaries, not per-clip
@@ -413,6 +416,8 @@ def cut_filters(cut):
         "noise=alls=10:allf=t+u",
         *_flare(cut),
         f"setpts=N/{FPS}/TB",  # even timestamps, frame by frame: a gap would make the concat run long
+        *([f"fade=t=in:d={cut.dip_in:.3f}"] if cut.dip_in > 0 else []),
+        *([f"fade=t=out:st={cut.frames / FPS - cut.dip_out:.4f}:d={cut.dip_out:.3f}"] if cut.dip_out > 0 else []),
     ]
     if cut.clip.suffix == ".png":
         source = ["-loop", "1", "-framerate", str(FPS), "-i", str(cut.clip)]  # still: loop it for the shot's length
@@ -973,6 +978,10 @@ def _cuts(spec, files, frames, stretches, flares, frame, inside) -> list:
         if punch["on"] and rest and c.fit not in ("float", "pan"):  # a card and a pan show the whole picture: no zoom into it
             every = max(1, int(punch["every"]))
             c.punches = tuple(rest[every - 1::every])
+        dip = min(float(e.get("dip") or 0), 2 * frames[i] / FPS) if i > 0 else 0.0  # a dip into the first shot is the fade-in
+        if dip > 0:
+            c.dip_in = dip / 2
+            cuts[-1].dip_out = min(dip / 2, cuts[-1].frames / FPS)
         cuts.append(c)
     return cuts
 
