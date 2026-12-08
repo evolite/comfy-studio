@@ -785,6 +785,11 @@ def _validated_timeline(cfg, timeline) -> list:
             item["fit"] = e["fit"]
         if e.get("focus"):
             item["focus"] = {k: round(_num(e["focus"].get(k, d), 0, 1, "focus"), 3) for k, d in zip("xy", make_edit.FOCUS)}
+        for k, what in (("in", "a clip's in point"), ("out", "a clip's out point"), ("j", "a J cut"), ("l", "an L cut")):
+            if e.get(k) not in (None, "", 0):
+                item[k] = round(_num(e[k], 0, 60, what), 3)
+        if "in" in item and "out" in item and item["out"] <= item["in"]:
+            raise ApiError("a clip's out point must come after its in point")
         out.append(item)
     return out
 
@@ -804,6 +809,24 @@ def _validated_music(music, n) -> dict | None:
     out["volume"] = _num(music.get("volume", 1.0), 0, 4, "music volume")
     out["duck"] = _num(music.get("duck", 0.0), 0, 1, "duck")
     out["ambient"] = bool(music.get("ambient"))
+    return out
+
+
+def _audio_file(track, what) -> str:
+    f = config.data_path(track).resolve() if isinstance(track, str) and track else None
+    if not f or f.parent != config.AUDIO_DIR.resolve() or not f.is_file():
+        raise ApiError(f"{what} must be a file in the audio folder")
+    return track
+
+
+def _validated_ambience(beds, n) -> list:
+    out = []
+    for b in beds or []:
+        bed = {"track": _audio_file(b.get("track"), "an ambience track"), "volume": _num(b.get("volume", 1.0), 0, 4, "ambience volume")}
+        for k in ("from", "to"):
+            if b.get(k) not in (None, ""):
+                bed[k] = int(_num(b[k], 0, max(n - 1, 0), f"ambience {k}"))
+        out.append(bed)
     return out
 
 
@@ -841,6 +864,7 @@ def validated_edit(name, spec) -> dict:
         "punch": {"on": bool(punch["on"]), "every": int(_num(punch["every"], 1, 16, "punch every")),
                   "zoom": _num(punch["zoom"], 1, 2.5, "punch zoom")},
         "handheld": {"on": bool(hand["on"]), "amount": _num(hand["amount"], 0.2, 3, "handheld amount")},
+        "ambience": _validated_ambience(spec.get("ambience"), len(timeline)),
         "polaroid": {"on": bool(pol["on"]), "collage": [int(s) for s in pol["collage"] or []],
                      "size": int(_num(pol["size"], 300, 1080, "card size")) if pol.get("size") not in (None, "") else None,
                      "beats": int(_num(pol["beats"] or 2, 1, 16, "beats per card")), "sounds": bool(pol["sounds"]),
