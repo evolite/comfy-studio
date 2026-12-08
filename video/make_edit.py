@@ -8,8 +8,10 @@ whole clips and stills, the music over them, and how they join.
 --plan prints the timing plan as JSON and renders nothing (the Compose page draws its timeline from the same plan_edit()).
 
 The spec (every key optional; DEFAULTS fills the rest):
-    timeline    [{"stage": N, "as": "clip"|"still", "mute": bool, "beats": n (a still, synced), "fit", "focus": {"x", "y"}}, ...]:
-                play order, repeats ok. fit = how the shot sits in the frame (FITS): "fill" crops it to fill around its focus,
+    timeline    [{"stage": N, "as": "clip"|"still", "mute": bool, "beats": n (a still, synced), "fit", "focus": {"x", "y"},
+                "in", "out" (a clip's in/out points, source s), "j", "l" (s)}, ...]: play order, repeats ok (a stage
+                can play twice with different trims). Hard cuts only: j = the shot's sound starts this much before its
+                picture (a J cut), l = it runs on this much under the next shot (an L cut). fit = how the shot sits in the frame (FITS): "fill" crops it to fill around its focus,
                 "pan" drifts the crop slowly left to right across it (top to bottom for a tall shot), centred on the
                 focus, "float" shows it whole as a card over its own blur, "breakout" floats it, then snaps to fill on its
                 next beat (unsynced: halfway) and pans from there. Default: fill, or a pan for a shot whose shape is far
@@ -24,6 +26,8 @@ The spec (every key optional; DEFAULTS fills the rest):
     transition  {"type": one of TRANSITIONS ("cut" = hard cuts), "seconds"}: how entries join when the edit isn't synced.
     clip_volume, fade_in, fade_out, still_seconds (an unsynced still's hold),
     frame       "auto" (the first shot's proportions, 1080 wide) or one of FRAMES ("9:16", "4:5", "1:1", "16:9").
+    ambience    hard cuts only: [{"track": audio file in data/, "from": entry, "to": entry, "volume"}, ...]: a bed looped
+                under entries from..to (default: all), faded in and out, so the sound runs on across the cuts.
     handheld    {"on", "amount"}: a natural handheld camera on every shot (slow sway, a little wobble and roll, different
                 per shot); amount scales it (1 = subtle; toward 3 a hand tremor comes in on top of the sway).
     punch       {"on", "every": n, "zoom"}: synced, every nth beat inside a shot (not a pan or a float: those show the whole
@@ -32,11 +36,12 @@ The spec (every key optional; DEFAULTS fills the rest):
     polaroid    {"on": stills as Instax cards, "collage": [stage ids] = the outro pile, "size": card px, "beats": beats between
                 landings, "sounds": camera sounds at impacts, "sound_volume"}.
 
-Timing (plan_edit): every clip plays its real length (a trim is a cut/ file). The entries before music.in_at play at their own
+Timing (plan_edit): every clip plays from its in to its out point (default: whole; the board's Cut phase trim is a cut/ file). The entries before music.in_at play at their own
 speed with only their own sound; the song comes in on the first frame of entry in_at, from music.start. Synced, each later
 boundary moves to the nearest beat: the clip is retimed to fill its slot when that takes at most RETIME (10 %), else it is cut
 on the last beat it reaches (never frozen); a clip shorter than a beat is slowed to one. A still holds `beats` beats.
-Unsynced, the entries join with the transition and the music only lies over them. Every clip keeps its own sound under the
+Unsynced, the entries join with the transition and the music only lies over them; with hard cuts ("cut") each shot's sound
+is cut on its own (J/L, a short fade at each sound cut) over the ambience beds: the short-film grammar. Every clip keeps its own sound under the
 music (muted per entry), retimed with the picture; the music can duck under it.
 
 Look: a warm grade, vignette and grain on every shot; synced, a motion-blur + chromatic-aberration flare on each beat cut;
@@ -123,6 +128,9 @@ class Cut:
     punch_zoom: float = 1.3
     pop: int | None = None  # breakout: the frame the floating card snaps to fill
     handheld: float = 0.0  # the handheld camera's amount (0 = a locked-off camera)
+    src_in: float = 0.0   # a clip's in point: seconds of the source skipped before the shot starts
+    j: float = 0.0        # its sound starts this much before its picture (a J cut; hard-cut edits only)
+    l: float = 0.0        # its sound runs this much past its picture (an L cut; hard-cut edits only)
 
 def durations_to_frame_counts(durations):
     """Integer frame counts from CUMULATIVE frame boundaries, not per-clip
@@ -248,6 +256,8 @@ def build_clip(cut, out_path, audio=False):
         return build_polaroid_still(cut, out_path)
     source, graph = cut_filters(cut)
     sound = ["-map", "0:v", "-map", "0:a", "-c:a", "aac"] if audio and cut.clip.suffix == ".mp4" and has_audio(cut.clip) else ["-an"]
+    if len(sound) > 1 and cut.src_in > 0:
+        sound += ["-af", f"atrim=start={cut.src_in:.4f},asetpts=PTS-STARTPTS"]
     subprocess.run(["ffmpeg", "-y", *source, "-vf", graph, "-frames:v", str(cut.frames), *sound, "-c:v", "libx264",
                     "-pix_fmt", "yuv420p", "-preset", "veryfast", "-threads", "2", str(out_path), "-loglevel", "error"], check=True)
 
@@ -389,6 +399,7 @@ def _flare(cut) -> list:
 def cut_filters(cut):
     """(ffmpeg input args, video filtergraph) that turn the cut's source into its framed, graded WIDTH x HEIGHT frames."""
     filters = [
+        *([f"trim=start={cut.src_in:.4f}", "setpts=PTS-STARTPTS"] if cut.src_in > 0 else []),
         *([f"setpts=PTS*{cut.stretch:.5f}"] if abs(cut.stretch - 1.0) > 1e-6 else []),
         f"fps={FPS}",  # MiniMax clips are 24fps; resample so the frame math (zoompan's "on", n) matches the edit's
         # If the clip runs out, hold its last frame: -frames:v is only a max, and a short shot would push every later cut off the beat.
@@ -418,7 +429,7 @@ def voice_segments(cuts, muted=()):
         voiced = c.clip.suffix == ".mp4" and not c.mute and c.stage not in muted and has_audio(c.clip)
         if voiced:
             edit_len = c.frames / FPS
-            segs.append((c.clip, t / FPS, edit_len, 0.0, min(edit_len / c.stretch, clip_duration(c.clip)), 1 / c.stretch))
+            segs.append((c.clip, t / FPS, edit_len, c.src_in, min(edit_len / c.stretch, clip_duration(c.clip) - c.src_in), 1 / c.stretch))
         t += c.frames
     return segs
 
@@ -641,19 +652,75 @@ TRANSITIONS = ("fade", "fadeblack", "fadewhite", "dissolve", "fadeslow", "smooth
                "circleopen", "radial", "zoomin", "hblur", "pixelize", "cut")
 STILL_SECONDS = 3.0  # how long a still holds in a no-music edit
 
-def _scenario_input(k, c, cut_paths, lens, fmt, muted, clip_volume, chains) -> list:
-    """Input k's video chain (a pre-rendered still, or the clip graded inline) and its audio chain (silence when muted/no
-    audio); returns this input's ffmpeg -i arguments."""
+SOUND_XF = 0.04  # hard cuts: each shot's sound fades in/out over this (s) so its cut never clicks
+AMBIENCE_FADE = 1.0  # an ambience bed fades in and out over this (s)
+
+
+def cut_sound(cuts, muted=()) -> list:
+    """Hard cuts: each voiced shot's sound as (clip, edit start s, source start s, length s). A sound cut sits on its picture
+    cut, moved earlier by the incoming shot's j (its sound leads in) and later by the outgoing shot's l (its sound runs on)."""
+    starts, t = [], 0
+    for c in cuts:
+        starts.append(t / FPS)
+        t += c.frames
+    total = t / FPS
+    edges = [0.0]
+    for k in range(1, len(cuts)):
+        edges.append(min(max(starts[k] - cuts[k].j + cuts[k - 1].l, edges[-1]), total))
+    edges.append(total)
+    segs = []
+    for k, c in enumerate(cuts):
+        if c.clip.suffix != ".mp4" or c.mute or c.stage in muted or not has_audio(c.clip):
+            continue
+        at, src = edges[k], c.src_in + edges[k] - starts[k]
+        if src < 0:  # a lead longer than the source has before its in point: the sound starts with the source
+            at, src = at - src, 0.0
+        length = min(edges[k + 1] - at, clip_duration(c.clip) - src)
+        if length > 1e-3:
+            segs.append((c.clip, at, src, length))
+    return segs
+
+
+def _sound_chains(segs, base, clip_volume, chains) -> list:
+    """cut_sound's segments as inputs base.. and chains [s0].. (faded at both ends, placed at their edit time); returns the -i args."""
+    inputs = []
+    for k, (clip, at, src, length) in enumerate(segs):
+        pre = min(SOUND_XF, src, at)  # start the fade-in a touch early where the source and the edit allow it
+        d = length + pre + SOUND_XF
+        inputs += ["-i", str(clip)]
+        chains.append(f"[{base + k}:a]atrim=start={src - pre:.4f}:duration={d:.4f},asetpts=PTS-STARTPTS,{AFMT},volume={clip_volume},"
+                      f"afade=t=in:d={SOUND_XF},afade=t=out:st={max(0.0, d - SOUND_XF):.4f}:d={SOUND_XF},"
+                      f"adelay={round((at - pre) * 1000)}:all=1[s{k}]")
+    return inputs
+
+
+def _ambience_chains(beds, base, chains) -> list:
+    """Each bed (track, edit start s, length s, volume) looped over its span as input base+k, faded in and out -> [b{k}]."""
+    inputs = []
+    for k, (track, at, length, volume) in enumerate(beds):
+        f = min(AMBIENCE_FADE, length / 2)
+        inputs += ["-stream_loop", "-1", "-i", str(track)]
+        chains.append(f"[{base + k}:a]atrim=duration={length:.4f},asetpts=PTS-STARTPTS,{AFMT},volume={volume},"
+                      f"afade=t=in:d={f:.3f},afade=t=out:st={length - f:.4f}:d={f:.3f},adelay={round(at * 1000)}:all=1[b{k}]")
+    return inputs
+
+
+def _scenario_input(k, c, cut_paths, lens, fmt, muted, clip_volume, chains, sound=True) -> list:
+    """Input k's video chain (a pre-rendered still, or the clip graded inline) and, with sound, its audio chain (silence when
+    muted/no audio); returns this input's ffmpeg -i arguments."""
     src = cut_paths.get(k)
     if src:
         ins, vf = ["-i", str(src)], "null"
     else:
         ins, vf = cut_filters(c)
     chains.append(f"[{k}:v]{vf},trim=end_frame={c.frames},settb=AVTB,fps={FPS},setpts=PTS-STARTPTS[v{k}]")
+    if not sound:
+        return ins
     stem = c.clip.stem
     mute = stem[6:].isdigit() and int(stem[6:]) in muted
     if c.clip.suffix == ".mp4" and has_audio(src or c.clip) and not mute:
-        chains.append(f"[{k}:a]asetpts=PTS-STARTPTS,{fmt},volume={clip_volume},apad,atrim=duration={lens[k]:.4f}[a{k}]")
+        skip = f"atrim=start={c.src_in:.4f}," if c.src_in > 0 and not src else ""  # a pre-rendered cut is already trimmed
+        chains.append(f"[{k}:a]{skip}asetpts=PTS-STARTPTS,{fmt},volume={clip_volume},apad,atrim=duration={lens[k]:.4f}[a{k}]")
     else:
         chains.append(f"anullsrc=r=48000:cl=stereo,atrim=duration={lens[k]:.4f}[a{k}]")
     return ins
@@ -689,10 +756,12 @@ def _fade_chains(total, fade_in, fade_out, chains, alabel="aj") -> None:
 
 
 def scenario_mux(cut_paths, cuts, t_frames, transition, out_path, muted=(), clip_volume=1.0, fade_in=0.0, fade_out=FADE_OUT,
-                 music=None):
+                 music=None, ambience=()):
     """Grade the clips and join every cut with xfade (acrossfade for the clips' own audio) in ONE ffmpeg pass, so each frame is
     encoded once; cut_paths = {cut index: pre-rendered file} for the shots that aren't plain (stills, pans, floats...). Each transition overlaps
-    two cuts by t_frames, so the total is sum(frames) - (n-1) * t_frames. music (see _music_chains) lays a track over it."""
+    two cuts by t_frames, so the total is sum(frames) - (n-1) * t_frames. Hard cuts (t_frames 0) lay each shot's sound by
+    cut_sound (J/L cuts) over the ambience beds (track, edit start s, length s, volume). music (see _music_chains) lays a
+    track over it."""
     n = len(cuts)
     lens = [c.frames / FPS for c in cuts]
     total_frames = sum(c.frames for c in cuts) - (n - 1) * t_frames
@@ -700,10 +769,18 @@ def scenario_mux(cut_paths, cuts, t_frames, transition, out_path, muted=(), clip
     inputs, chains = [], []
     fmt = AFMT
     for k, c in enumerate(cuts):  # input k = cut k (a clip seeked past its trim, or a still's pre-rendered file)
-        inputs += _scenario_input(k, c, cut_paths, lens, fmt, muted, clip_volume, chains)
+        inputs += _scenario_input(k, c, cut_paths, lens, fmt, muted, clip_volume, chains, sound=t_frames > 0)
     if t_frames == 0:
-        chains.append("".join(f"[v{k}][a{k}]" for k in range(n)) + f"concat=n={n}:v=1:a=1[vj][aj]")
+        chains.append("".join(f"[v{k}]" for k in range(n)) + f"concat=n={n}:v=1:a=0[vj]")
+        segs = cut_sound(cuts, muted)
+        inputs += _sound_chains(segs, n, clip_volume, chains)
+        inputs += _ambience_chains(ambience, n + len(segs), chains)
+        parts = [f"[s{k}]" for k in range(len(segs))] + [f"[b{k}]" for k in range(len(ambience))]
+        chains.append(f"{''.join(parts)}amix=inputs={len(parts)}:normalize=0:duration=longest,apad,atrim=duration={total:.4f}[aj]"
+                      if parts else f"anullsrc=r=48000:cl=stereo,atrim=duration={total:.4f}[aj]")
+        next_in = n + len(segs) + len(ambience)  # the music input comes after these
     else:
+        next_in = n
         v, a, end = "v0", "a0", lens[0]
         for k in range(1, n):
             chains.append(f"[{v}][v{k}]xfade=transition={transition}:duration={d:.4f}:offset={end - d:.4f}[x{k}]")
@@ -713,7 +790,7 @@ def scenario_mux(cut_paths, cuts, t_frames, transition, out_path, muted=(), clip
         chains.append(f"[{a}]anull[aj]")
     if music:
         starts = [sum(lens[:k]) - k * d for k in range(n)]
-        inputs += _music_chains(n, music, starts, total, chains)
+        inputs += _music_chains(next_in, music, starts, total, chains)
     _fade_chains(total, fade_in, fade_out, chains, "ajm" if music else "aj")
 
     subprocess.run(["ffmpeg", "-y", *inputs, "-filter_complex", ";".join(chains), "-map", "[vout]", "-map", AOUT,
@@ -726,7 +803,7 @@ def scenario_mux(cut_paths, cuts, t_frames, transition, out_path, muted=(), clip
 DEFAULTS = {"timeline": [], "source": {"clips": "interp", "stills": "hires"}, "music": None, "sync": True,
             "transition": {"type": "fade", "seconds": 0.6}, "clip_volume": 1.0, "fade_in": 0.0, "fade_out": FADE_OUT,
             "still_seconds": STILL_SECONDS, "frame": "auto", "punch": {"on": False, "every": 2, "zoom": 1.3},
-            "handheld": {"on": False, "amount": 1.0},
+            "handheld": {"on": False, "amount": 1.0}, "ambience": [],
             "polaroid": {"on": False, "collage": [], "size": None, "beats": 2, "sounds": False, "sound_volume": 0.8}}
 MUSIC_DEFAULTS = {"beats": config.DEFAULT_BEATS, "track": None, "start": None, "in_at": 0, "volume": 1.0, "duck": 0.0,
                   "ambient": False}
@@ -820,6 +897,7 @@ class Plan:
     collage_files: list = None
     sync: bool = False
     frame: tuple = (1080, 1920)
+    ambience: list = None  # hard cuts: the beds as (track, edit start s, length s, volume)
 
     def as_json(self, d) -> dict:
         return {"fps": FPS, "total": round(self.total_frames / FPS, 3), "sync": self.sync, "overlap": round(self.overlap / FPS, 3),
@@ -886,7 +964,9 @@ def _cuts(spec, files, frames, stretches, flares, frame, inside) -> list:
                 stage=int(e["stage"]), mute=bool(e.get("mute")), shape=shape,
                 fit=e.get("fit") or default_fit(shape, frame),
                 focus=(float(focus.get("x", FOCUS[0])), float(focus.get("y", FOCUS[1]))), punch_zoom=float(punch["zoom"]),
-                handheld=float(hand["amount"]) if hand["on"] else 0.0)
+                handheld=float(hand["amount"]) if hand["on"] else 0.0,
+                src_in=float(e.get("in") or 0) if f.suffix == ".mp4" else 0.0,
+                j=float(e.get("j") or 0), l=float(e.get("l") or 0))
         rest = list(beats or [])
         if c.fit == "breakout":
             c.pop = rest.pop(0) if rest else frames[i] // 2
@@ -895,6 +975,24 @@ def _cuts(spec, files, frames, stretches, flares, frame, inside) -> list:
             c.punches = tuple(rest[every - 1::every])
         cuts.append(c)
     return cuts
+
+
+def trimmed_length(f, entry) -> float:
+    """A clip's length between the entry's in and out points (source seconds; out defaults to the clip's end)."""
+    dur = clip_duration(f)
+    out = min(float(entry.get("out") or dur), dur)
+    return max(out - float(entry.get("in") or 0), 2 / HI_FPS)
+
+
+def ambience_bed(bed, starts, ends) -> tuple:
+    """(track, edit start s, length s, volume) of a spec ambience bed {"track", "from", "to", "volume"}: it runs from the start of
+    timeline entry `from` to the end of entry `to` (default: the whole edit)."""
+    track = config.data_path(bed["track"])
+    if not track.is_file():
+        raise FileNotFoundError(f"ambience: no {bed['track']}")
+    a = min(max(int(bed.get("from") or 0), 0), len(starts) - 1)
+    b = min(max(int(len(starts) - 1 if bed.get("to") is None else bed["to"]), a), len(starts) - 1)
+    return track, starts[a], ends[b] - starts[a], float(1.0 if bed.get("volume") is None else bed["volume"])
 
 
 def plan_edit(d, spec=None) -> Plan:
@@ -913,7 +1011,7 @@ def plan_edit(d, spec=None) -> Plan:
     in_at = min(max(int(music["in_at"]), 0), len(tl) - 1) if music else 0
     synced = bool(music and spec["sync"])
     still_s = float(spec["still_seconds"])
-    lengths = [clip_duration(f) if k == "clip" else still_s for f, k in zip(files, kinds)]
+    lengths = [trimmed_length(f, e) if k == "clip" else still_s for f, k, e in zip(files, kinds, tl)]
     plan = Plan([], [], 0, sync=synced, frame=frame)
     pol = spec["polaroid"]
     if synced:
@@ -947,6 +1045,9 @@ def plan_edit(d, spec=None) -> Plan:
         plan.total_frames = sum(frames) - (len(tl) - 1) * plan.overlap
         starts = [(sum(frames[:k]) - k * plan.overlap) / FPS for k in range(len(tl))]
         hows = [None] * len(tl)
+        if plan.overlap == 0:
+            ends = starts[1:] + [plan.total_frames / FPS]
+            plan.ambience = [ambience_bed(b, starts, ends) for b in spec["ambience"]]
         if music:
             _, start, audio = song(music)
             plan.music = {"audio": audio, "song_start": start, "at": starts[in_at], "in_at": in_at,
@@ -961,7 +1062,8 @@ def plan_edit(d, spec=None) -> Plan:
                              "stretch": round(c.stretch, 4), "snap": hows[i], "music": bool(music) and i >= in_at,
                              "mute": c.mute, "fit": c.fit, "shape": list(c.shape),
                              "pop": round(c.pop / FPS, 3) if c.pop is not None else None,
-                             "punches": [round(p / FPS, 3) for p in c.punches]})
+                             "punches": [round(p / FPS, 3) for p in c.punches],
+                             "in": round(c.src_in, 3), "j": c.j, "l": c.l})
     if plan.collage:
         plan.total_frames += plan.collage[0] - (plan.overlap if not synced else 0)
     return plan
@@ -1028,7 +1130,7 @@ def _render_flowing(plan, spec, build_dir, out_path) -> None:
     track = (m["audio"], m["song_start"], m["filter"], m["duck"], m["in_at"]) if m else None
     muted = {c.stage for c in cuts if c.mute}
     scenario_mux(paths, cuts, plan.overlap, spec["transition"]["type"], out_path, muted, float(spec["clip_volume"]),
-                 float(spec["fade_in"]), float(spec["fade_out"]), track)
+                 float(spec["fade_in"]), float(spec["fade_out"]), track, plan.ambience or ())
     pol = spec["polaroid"]
     times = card_times(cuts, plan.overlap, land_at) if pol["sounds"] else []
     if times:
